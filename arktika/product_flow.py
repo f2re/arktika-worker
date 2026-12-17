@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import rasterio
 from .products import PRODUCTS
+from . import l2ir
 from .radiometry import affine_values, metadata_scale, two_points, fit_pairs
 
 
@@ -26,6 +27,11 @@ class ProductFlowMixin:
                         chosen = None
                         legacy = {'mode':'unknown'}
                     else:
+                        if chosen.get('method')==l2ir.METHOD:
+                            if chosen['valid_time']!=scene['time'] or chosen['applicability_platform']!=scene['platform']:
+                                raise ValueError('Шкала NOAA-20 относится к другой сцене.')
+                            with rasterio.open(entry['path']) as ds:
+                                l2ir._check_source(scene,ch,ds)
                         if chosen.get('source_sha256'):
                             from .download import digest
                             if digest(entry['path']) != chosen['source_sha256']:
@@ -130,6 +136,8 @@ class ProductFlowMixin:
 
     def scale_proposal(self, data):
         method=data.get('method','linear')
+        if method==l2ir.METHOD:
+            return l2ir.proposal(self.scene(data['scene']),data.get('channels'),data.get('scope','scene'))
         if method=='two_anchors':
             result=two_points(data.get('dn1'),data.get('t1'),data.get('dn2'),data.get('t2'))
         elif method=='matched_pairs':
@@ -173,7 +181,8 @@ class ProductFlowMixin:
             key=scene['id'] if scope=='scene' else scene['platform']
             profile=profiles.setdefault(key,{})
             for ch in channels:
-                profile[str(ch)]=dict(proposal,applied_from=scene['time'])
+                chosen = proposal['channels'][str(ch)] if proposal['method']==l2ir.METHOD else proposal
+                profile[str(ch)]=dict(chosen,applied_from=scene['time'])
                 if scope=='platform':
                     profiles.get(scene['id'],{}).pop(str(ch),None)
             self.store.set_setting('scale_profiles',profiles)
@@ -204,7 +213,7 @@ class ProductFlowMixin:
                 except ValueError:
                     cal['blocked'].append(key)
             else:
-                cal['channels'][key]=proposal
+                cal['channels'][key]=proposal['channels'][key] if proposal['method']==l2ir.METHOD else proposal
         product=data.get('product','channel')
         if product not in RECIPES and product not in ('channel','phase','difference','indicators'):
             product='channel'

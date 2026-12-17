@@ -584,7 +584,7 @@ drawLegend = function(l) {
     ${icon('probe')}
     <div>
       <strong>Инспектор точки (спектральный анализ)</strong>
-      <p>Кликните по любой точке на карте — во вкладке <b>«Анализ»</b> отобразятся точные температуры каналов в °C и K, разности и диагностические карточки фазы.</p>
+      <p>Кликните по любой точке на карте — во вкладке <b>«Анализ»</b> отобразятся оценки яркостной температуры каналов в °C и K, разности и диагностические карточки фазы.</p>
     </div>
   </div>`;
 
@@ -594,6 +594,8 @@ drawLegend = function(l) {
     html+='<a class="export-link" href="/docs/QUICKSTART.html#signal" target="_blank" rel="noopener">Как читать шкалу и перейти от снимка к результату</a>';
   }
 
+  const n20=(Array.isArray(l.calibration)?l.calibration:[]).filter(c=>c.valid_dn&&c.reference?.includes('gptl-l2ir-n20-v1'));
+  if(n20.length)html+='<aside class="notice"><b>Поправки по NOAA-20</b>'+n20.map(c=>'<p>Канал '+c.channel+' · '+escape(c.reference)+' DN '+c.valid_dn.join('–')+'</p>').join('')+'</aside>';
   $('#legend').innerHTML=html;
   if($('#legendAutoRange'))$('#legendAutoRange').onclick=()=>{clearRange();requestBuild();};
   if($('#legendFullRange')){
@@ -644,7 +646,7 @@ drawLegend = function(l) {
     </div>
     ${miniature}
     ${expandedBlock}
-    <div class="mini-legend-hint"><span>💡 Клик по точке — точные Tя, разности и качество</span></div>
+    <div class="mini-legend-hint"><span>${n20.length?'NOAA-20 · оценка от 60° с. ш. · пределы DN в легенде':'Клик по точке — отсчёты, оценка Tя и качество'}</span></div>
   `;
   $('#miniLegend').hidden=false;
 };
@@ -789,7 +791,7 @@ function drawPoint(r) {
 
   html+=a.cards.map(c=>`<article class="evidence-card ${escape(c.tone)}"><div class="evidence-card-head">${icon(c.icon)}<h3>${escape(c.title)}</h3></div><p>${escape(c.meaning)}</p>${c.evidence.length?`<details><summary>На чём основано</summary>${c.evidence.map(t=>`<div class="evidence-row">${escape(t)}</div>`).join('')}<p class="micro">Пороговая гипотеза МСУ-ГС/А; не калиброванная вероятность.</p></details>`:''}<div class="action">${escape(c.action)}</div></article>`).join('');
 
-  html+=`<details><summary>Таблица каналов и калибровка</summary><table><thead><tr><th>Канал</th><th>Спектр</th><th>Tя / DN</th><th>Калибровка</th></tr></thead><tbody>${p.channels.map(c=>`<tr><td>${c.channel}</td><td>${channelMeta(c.channel)?.wavelength_um||'—'} мкм</td><td><b>${num(c.unit==='K'&&c.value!==null?c.value-273.15:c.value)}</b> ${c.unit==='K'?'°C':escape(c.unit)}</td><td><span class="micro">${escape(c.calibration||'—')}</span></td></tr>`).join('')}</tbody></table><p class="micro">Солнце: ${num(p.sun_elevation)}° · флаги продукта: ${p.quality_flags}. Спектральные разности вычислены из исходных пикселей.</p></details>`;
+  html+=`<details><summary>Таблица каналов и калибровка</summary><table><thead><tr><th>Канал</th><th>Спектр</th><th>Tя / DN</th><th>Калибровка</th></tr></thead><tbody>${p.channels.map(c=>`<tr><td>${c.channel}</td><td>${channelMeta(c.channel)?.wavelength_um||'—'} мкм</td><td><b>${num(c.unit==='K'&&c.value!==null?c.value-273.15:c.value)}</b> ${c.unit==='K'?'°C':escape(c.unit)}</td><td><span class="micro">${c.scale_method==='gptl_l2ir'?'NOAA-20 · '+num(c.raw_dn,0)+' DN'+(c.value===null?' · вне маски':' · '+num(c.value,2)+' K'):escape(c.calibration||'—')}</span></td></tr>`).join('')}</tbody></table><p class="micro">Солнце: ${num(p.sun_elevation)}° · флаги продукта: ${p.quality_flags}. Спектральные разности вычислены из исходных пикселей.</p></details>`;
 
   $('#pixel').innerHTML=html;$('#pointControls').hidden=false;syncProfileControls();
   $('#analysisExport').href='/analysis-export/'+r.id;$('#analysisExport').hidden=false;

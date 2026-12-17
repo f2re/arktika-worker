@@ -18,7 +18,7 @@ def route_profile(scene,points,cal,step_km=25,speed_kmh=300,departure='',max_age
    for r,c,v in zip(rows,coords,ds.sample(coords,indexes=1,masked=True)):
     inside=ds.bounds.left<=c[0]<ds.bounds.right and ds.bounds.bottom<c[1]<=ds.bounds.top
     valid=inside and not np.ma.is_masked(v[0]) and np.isfinite(float(v[0]))
-    value=apply_scale(float(v[0]),ch,cal,scale,offset) if valid else float('nan')
+    value=apply_scale(float(v[0]),ch,cal,scale,offset,r["lon"],r["lat"]) if valid else float('nan')
     r.setdefault('channels',{})[ch]=value if np.isfinite(value) else None
  for r in rows:
   eta=dt.datetime.fromisoformat(r['eta'].replace('Z','+00:00')) if r['eta'] else obs;age=(eta-obs).total_seconds()/60

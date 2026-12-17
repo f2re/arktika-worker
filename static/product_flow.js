@@ -92,7 +92,7 @@ function syncProductChoices(){
 }
 function scaleData(){
   const method=$('#calMode').value;
-  return {scene:PRODUCT_FLOW.scaleScene,method:({unknown:'auto',assumed:'linear',declared:'declared',anchors:'two_anchors',matched:'matched_pairs'})[method],
+  return {scene:PRODUCT_FLOW.scaleScene,method:({n20:'gptl_l2ir',unknown:'auto',assumed:'linear',declared:'declared',anchors:'two_anchors',matched:'matched_pairs'})[method],
     scale:$('#scaleA').value,offset:$('#scaleB').value,dn1:$('#scaleDN1').value,t1:$('#scaleT1').value,
     dn2:$('#scaleDN2').value,t2:$('#scaleT2').value,text:$('#scalePairs').value,reference:$('#scaleReference').value,
     product:$('#product').value,channel:Number($('#channel').value)||9,preset:$('#preset').value,channels:$$('#scaleChannels input:checked').map(e=>Number(e.value)),scope:$('#scaleScope').value};
@@ -101,7 +101,10 @@ function scaleError(text){$('#scaleError').textContent=text;$('#scaleError').hid
 function scaleMethod(){
   const mode=$('#calMode').value;
   $('#scaleLinear').hidden=!['assumed','declared'].includes(mode);$('#scaleAnchors').hidden=mode!=='anchors';$('#scaleMatched').hidden=mode!=='matched';
-  $('#scaleReference').closest('label').hidden=mode==='unknown';$('#scaleCaution').hidden=mode==='unknown'||mode==='declared';
+  const n20=mode==='n20';
+  if(n20)$('#scaleScope').value='scene';
+  $('#scaleScope').disabled=n20;$('#scaleScopeNote').hidden=$('#scaleScope').value!=='platform';
+  $('#scaleReference').closest('label').hidden=mode==='unknown'||n20;$('#scaleCaution').hidden=mode==='unknown'||mode==='declared';
   $('#scaleSliders').hidden=mode!=='assumed';$('#scalePreview').replaceChildren();scaleError('');
   previewScale();
 }
@@ -110,6 +113,15 @@ async function previewScale(){
   if(data.method==='auto'){scaleError('');$('#scalePreview').textContent='Будут использованы только явно объявленные единицы GeoTIFF/STAC. Файлы без единиц останутся DN.';return;}
   try{
     const proposal=await api('/api/scale/preview',data);if(seq!==PRODUCT_FLOW.scaleRevision)return;scaleError('');
+    if(proposal.method==='gptl_l2ir'){
+      const rows=Object.entries(proposal.channels).map(([ch,v])=>
+        '<tr><td>'+ch+'</td><td>'+v.valid_dn.join('–')+'</td><td>'+(v.offset>0?'+':'')+num(v.offset,3)+'</td><td>'+num(v.rmse_k,2)+' / '+num(v.worst_scene_rmse_k,2)+'</td></tr>').join('');
+      $('#scalePreview').innerHTML='<strong>Оценка Tя, K = DN + поправка</strong><table><thead><tr><th>Канал</th><th>DN</th><th>Δ, K</th><th>RMSE, K</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+        '<p>RMSE на дополнительных датах / худшая сцена обеих проверок. Оценка по однородным участкам от 60° с. ш. Вне диапазона данные скрыты. Канал 4 только ночью. Каналы 5 и 8 используют спектральный аналог. Для канала 6 поправка не применяется.</p>'+
+        (proposal.outside_dates?'<p class="notice">Дата вне периода проверки 23.09–14.12.2026. Перенос шкалы на этот срок не проверен.</p>':'')+
+        '<a href="/docs/CALIBRATION.html#noaa20" target="_blank" rel="noopener">Метод и ограничения</a>';
+      return;
+    }
     const selected=data.channels;const values=(PRODUCT_FLOW.scaleInventory?.channels||[]).filter(c=>selected.includes(c.channel));
     let html=`<strong>Tя = ${num(proposal.scale,6)} × DN ${proposal.offset<0?'−':'+'} ${num(Math.abs(proposal.offset),4)} K</strong>`;
     if(proposal.rmse_fit_k!==undefined)html+=`<p>Пар: ${proposal.n}. RMSE подгонки: ${num(proposal.rmse_fit_k,3)} K${proposal.rmse_group_cv_k!==undefined?'; контроль по исключаемым группам: '+num(proposal.rmse_group_cv_k,3)+' K':''}. Это не независимая оценка точности.</p>`;
@@ -136,17 +148,23 @@ async function showScaleDialog(required){
   required=required.filter(ch=>inv.channels.some(c=>c.channel===ch));
   if(!required.length&&inv.channels.length)required=[inv.channels[0].channel];
   const dialog=$('#calibrationDialog');dialog.querySelector('.dialog-head h2').textContent='Температурная шкала';
-  const body=dialog.querySelector('.dialog-body');body.innerHTML=`<p class="hint">${escape(inv.platform+' · '+inv.time.replace('T',' ').replace('Z',' UTC'))}</p><fieldset id="scaleChannels"><legend>Каналы с общей настройкой</legend>${inv.channels.map(c=>`<label class="check"><input type="checkbox" value="${c.channel}" ${(required?.length?required.includes(c.channel):c.channel===Number($('#channel').value))?'checked':''}>${c.channel} · ${escape(c.scale?.status==='metadata'?'шкала из метаданных':c.scale?.status==='assumed'?'исследовательская шкала':c.scale?.status==='declared'?'заданы коэффициенты':'единицы не объявлены')}</label>`).join('')}</fieldset><button id="scaleAll" class="text-button">Выбрать все ИК-каналы</button><label>Готовый профиль калибровки<select id="scalePresets"><option value="">— Выберите профиль —</option><option value="assumed">Исследовательское допущение DN = K</option></select></label><label>Способ<select id="calMode"><option value="unknown">Автоматически из метаданных</option><option value="assumed">Исследовательская линейная шкала</option><option value="anchors">По двум опорным температурам</option><option value="matched">По сопоставленным измерениям CSV</option><option value="declared">Коэффициенты из документа поставщика</option></select></label><p id="scaleCaution" class="notice" hidden>Это исследовательское приближение. Необъявленные DN нельзя признать кельвинами по внешнему виду снимка. Шкала применяется только к отмеченным каналам.</p><div id="scaleLinear" hidden><div class="row"><label>Масштаб a<input id="scaleA" type="number" step="any" value="1"></label><label>Сдвиг b, K<input id="scaleB" type="number" step="any" value="0"></label></div><div id="scaleSliders"><label>Масштаб<input id="scaleARange" type="range" min="0.01" max="2" step="0.01" value="1"></label><label>Сдвиг<input id="scaleBRange" type="range" min="-100" max="100" step="0.5" value="0"></label></div><p class="micro">Начальное a=1, b=0 — проверяемое допущение DN=K, не найденные коэффициенты прибора.</p></div><div id="scaleAnchors" hidden><div class="row"><label>DN первой опоры<input id="scaleDN1" type="number" step="any"></label><label>Её Tя, K<input id="scaleT1" type="number" step="any"></label></div><div class="row"><label>DN второй опоры<input id="scaleDN2" type="number" step="any"></label><label>Её Tя, K<input id="scaleT2" type="number" step="any"></label></div><p class="micro">Пример арифметики, не измерение: 100 → 220 K и 500 → 300 K дают a=0,2 и b=200 K. Опоры берите из сопоставленного канала, не из температуры воздуха у земли.</p></div><div id="scaleMatched" hidden><label>Сопоставленные пары<input id="scaleFile" type="file" accept=".csv,text/csv"></label><label>dn,temperature_k (или temperature_c), необязательно group<textarea id="scalePairs" rows="4" placeholder="dn,temperature_k,group"></textarea></label><p class="micro">Не менее 6 пар. group — независимый участок или срок; при 3 группах дополнительно проверяется перенос на исключённую группу.</p></div><label>Источник коэффициентов или опор<input id="scaleReference" placeholder="Прибор, канал, срок, документ / метод сопоставления"></label><label>Применение<select id="scaleScope"><option value="scene">Только выбранный срок</option><option value="platform">Этот аппарат, в том числе последующие сроки</option></select></label><p id="scaleScopeNote" class="notice" hidden>Межсрочная стабильность не подтверждена. Коэффициенты другого аппарата не используются.</p><p id="scaleError" class="error-text" role="alert" hidden></p><div id="scalePreview" aria-live="polite"></div><button id="scaleImageButton" class="tonal full">Посмотреть продукт без сохранения</button><div id="scaleImageResult"></div><a class="export-link" href="/docs/CALIBRATION.html" target="_blank" rel="noopener">Как выбрать опоры и проверить результат</a>`;
+  const body=dialog.querySelector('.dialog-body');body.innerHTML=`<p class="hint">${escape(inv.platform+' · '+inv.time.replace('T',' ').replace('Z',' UTC'))}</p><fieldset id="scaleChannels"><legend>Каналы для пересчёта</legend>${inv.channels.map(c=>`<label class="check"><input type="checkbox" value="${c.channel}" ${(required?.length?required.includes(c.channel):c.channel===Number($('#channel').value))?'checked':''}>${c.channel} · ${escape(c.scale?.status==='metadata'?'шкала из метаданных':c.scale?.status==='assumed'?'исследовательская шкала':c.scale?.status==='declared'?'заданы коэффициенты':'единицы не объявлены')}</label>`).join('')}</fieldset><button id="scaleAll" class="text-button">Выбрать все ИК-каналы</button><label>Готовый профиль калибровки<select id="scalePresets"><option value="">— Выберите профиль —</option><option value="n20">Арктика-М L2IR · NOAA-20 (оценка)</option><option value="assumed">Исследовательское допущение DN = K</option></select></label><label>Способ<select id="calMode"><option value="unknown">Автоматически из метаданных</option><option value="n20">Поправки L2IR по NOAA-20</option><option value="assumed">Исследовательская линейная шкала</option><option value="anchors">По двум опорным температурам</option><option value="matched">По сопоставленным измерениям CSV</option><option value="declared">Коэффициенты из документа поставщика</option></select></label><p id="scaleCaution" class="notice" hidden>Это исследовательское приближение. Необъявленные DN нельзя признать кельвинами по внешнему виду снимка. Шкала применяется только к отмеченным каналам.</p><div id="scaleLinear" hidden><div class="row"><label>Масштаб a<input id="scaleA" type="number" step="any" value="1"></label><label>Сдвиг b, K<input id="scaleB" type="number" step="any" value="0"></label></div><div id="scaleSliders"><label>Масштаб<input id="scaleARange" type="range" min="0.01" max="2" step="0.01" value="1"></label><label>Сдвиг<input id="scaleBRange" type="range" min="-100" max="100" step="0.5" value="0"></label></div><p class="micro">Начальное a=1, b=0 — проверяемое допущение DN=K, не найденные коэффициенты прибора.</p></div><div id="scaleAnchors" hidden><div class="row"><label>DN первой опоры<input id="scaleDN1" type="number" step="any"></label><label>Её Tя, K<input id="scaleT1" type="number" step="any"></label></div><div class="row"><label>DN второй опоры<input id="scaleDN2" type="number" step="any"></label><label>Её Tя, K<input id="scaleT2" type="number" step="any"></label></div><p class="micro">Пример арифметики, не измерение: 100 → 220 K и 500 → 300 K дают a=0,2 и b=200 K. Опоры берите из сопоставленного канала, не из температуры воздуха у земли.</p></div><div id="scaleMatched" hidden><label>Сопоставленные пары<input id="scaleFile" type="file" accept=".csv,text/csv"></label><label>dn,temperature_k (или temperature_c), необязательно group<textarea id="scalePairs" rows="4" placeholder="dn,temperature_k,group"></textarea></label><p class="micro">Не менее 6 пар. group — независимый участок или срок; при 3 группах дополнительно проверяется перенос на исключённую группу.</p></div><label>Источник коэффициентов или опор<input id="scaleReference" placeholder="Прибор, канал, срок, документ / метод сопоставления"></label><label>Применение<select id="scaleScope"><option value="scene">Только выбранный срок</option><option value="platform">Этот аппарат, в том числе последующие сроки</option></select></label><p id="scaleScopeNote" class="notice" hidden>Межсрочная стабильность не подтверждена. Коэффициенты другого аппарата не используются.</p><p id="scaleError" class="error-text" role="alert" hidden></p><div id="scalePreview" aria-live="polite"></div><button id="scaleImageButton" class="tonal full">Посмотреть продукт без сохранения</button><div id="scaleImageResult"></div><a class="export-link" href="/docs/CALIBRATION.html" target="_blank" rel="noopener">Как выбрать опоры и проверить результат</a>`;
   let footer=dialog.querySelector('.dialog-footer');if(!footer){footer=document.createElement('div');footer.className='dialog-footer';dialog.append(footer);}
   footer.innerHTML='<button id="saveCalibration" class="primary full">Применить и пересчитать</button>';
   const selectedScales=inv.channels.filter(c=>required.includes(c.channel)).map(c=>c.scale);
   const firstScale=selectedScales[0];
   const current=firstScale&&selectedScales.every(c=>c&&c.scale===firstScale.scale&&c.offset===firstScale.offset&&c.status===firstScale.status)?firstScale:null;
-  if(current){$('#scaleA').value=current.scale;$('#scaleB').value=current.offset;$('#scaleReference').value=current.reference||'';}
-  $('#calMode').value=current?.status==='assumed'?'assumed':current?.status==='declared'?'declared':'unknown';
-  $('#scaleAll').onclick=()=>{$$('#scaleChannels input').forEach(e=>e.checked=true);previewScale();};
+  if(current&&current.method!=='gptl_l2ir'){$('#scaleA').value=current.scale;$('#scaleB').value=current.offset;$('#scaleReference').value=current.reference||'';}
+  const storedN20=selectedScales.length&&selectedScales.every(c=>c?.method==='gptl_l2ir');
+  $('#calMode').value=storedN20?'n20':current?.status==='assumed'?'assumed':current?.status==='declared'?'declared':'unknown';
+  $('#scaleAll').onclick=()=>{$$('#scaleChannels input').forEach(e=>e.checked=$('#calMode').value!=='n20'||e.value!=='6');previewScale();};
   $('#scalePresets').onchange=()=>{
     const v=$('#scalePresets').value;if(!v)return;
+    if(v==='n20'){
+      $('#calMode').value='n20';
+      $$('#scaleChannels input').forEach(e=>e.checked=e.value!=='6');
+      scaleMethod();return;
+    }
     $$('#scaleChannels input').forEach(e=>e.checked=true);
     if(v==='assumed'){
       $('#calMode').value='assumed';scaleMethod();
@@ -155,7 +173,7 @@ async function showScaleDialog(required){
     }
     previewScale();
   };
-  $('#calMode').onchange=scaleMethod;$('#scaleScope').onchange=()=>$('#scaleScopeNote').hidden=$('#scaleScope').value!=='platform';
+  $('#calMode').onchange=()=>{$('#scalePresets').value='';scaleMethod();};$('#scaleScope').onchange=()=>$('#scaleScopeNote').hidden=$('#scaleScope').value!=='platform';
   for(const id of ['#scaleARange','#scaleBRange'])$(id).oninput=()=>{$(id==='#scaleARange'?'#scaleA':'#scaleB').value=$(id).value;previewScale();};
   let timer;for(const e of [...body.querySelectorAll('input:not([type=file]):not([type=range]),textarea')])e.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(previewScale,180);});
   $('#scaleFile').onchange=async()=>{const f=$('#scaleFile').files[0];if(!f)return;if(f.size>1_000_000){scaleError('CSV больше 1 МБ.');return;}$('#scalePairs').value=await f.text();previewScale();};
@@ -168,7 +186,8 @@ async function showScaleDialog(required){
     const data=scaleData();scaleError('');if(!data.channels.length){scaleError('Выберите хотя бы один ИК-канал.');return;}$('#saveCalibration').disabled=true;
     try{
       const proposal=await api('/api/scale/preview',data);
-      if(proposal.status==='assumed'&&!await ask('Исследовательская шкала','Каналы '+data.channels.join(', ')+'. Настройка будет помечена как допущение во всех новых результатах. Применить?'))return;
+      const warning=proposal.outside_dates?' Срок вне периода проверки 23.09–14.12.2026.':'';
+      if(proposal.status==='assumed'&&!await ask('Исследовательская шкала','Каналы '+data.channels.join(', ')+'. Настройка будет помечена как допущение во всех новых результатах.'+warning+' Применить?'))return;
       if(S.scene?.id!==scene)throw Error('Срок изменился. Откройте настройку заново.');
       await api('/api/scale/save',{...data,acknowledged:true});dialog.close();PRODUCT_FLOW.inventory=null;requestBuild();
     }catch(e){scaleError(e.message);}finally{if($('#saveCalibration'))$('#saveCalibration').disabled=false;}
