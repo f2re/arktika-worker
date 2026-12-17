@@ -47,8 +47,8 @@ class Workstation(PmcWorkspaceMixin, DerivedProductServiceMixin, ReanalysisMixin
   self.sync_downloads()
   result=super().state();result.update(view_settings=self.store.setting('view_settings',{}),version=__version__,calibration=self.cal,oauth=dict(client_id=self.client.oauth.get('client_id',''),redirect_uri=self.client.oauth.get('redirect_uri',''),refresh_present=bool(self.client.refresh_token)))
   return result
- def experimental_vorticity_850(self,identity,*,target_grid=None):
-  """Derive an experimental 850-hPa scalar from a checksum-verified wind cache."""
+ def _verified_pmc_wind(self,identity):
+  """Read native winds once, attesting the cache on both sides of the read."""
   import xarray as xr
   from .pmc_vorticity import derive_relative_vorticity_850
   meta=self.field(identity)
@@ -56,7 +56,7 @@ class Workstation(PmcWorkspaceMixin, DerivedProductServiceMixin, ReanalysisMixin
    raise ValueError('Экспериментальная вихревость поддерживает только ERA5, CARRA2 и MERRA-2.')
   # Top-level cache units are display labels; CF units on u/v below are the
   # physical contract. Both spellings mean m/s, never infer from magnitudes.
-  if meta.get('variable')!='wind' or meta.get('unit') not in ('m s-1','м/с'):
+  if meta.get('difference_of') or meta.get('variable')!='wind' or meta.get('unit') not in ('m s-1','м/с'):
    raise ValueError('Нужно кэшированное поле ветра в м/с.')
   if meta.get('level')!=850 or meta.get('time_kind')!='instantaneous_analysis':
    raise ValueError('Нужно поле анализа ветра ровно на уровне 850 гПа.')
@@ -67,7 +67,7 @@ class Workstation(PmcWorkspaceMixin, DerivedProductServiceMixin, ReanalysisMixin
    raise ValueError('Контрольная сумма поля изменилась. Повторите получение данных.')
   try:
    with xr.open_dataset(path) as ds:
-    if ds.attrs.get('source')!=meta.get('source') or ds.attrs.get('variable')!='wind':
+    if ds.attrs.get('difference_of') or ds.attrs.get('source')!=meta.get('source') or ds.attrs.get('variable')!='wind':
      raise ValueError('Метаданные NetCDF не совпадают с карточкой кэшированного поля.')
     if ds.attrs.get('time_kind')!='instantaneous_analysis' or ds.attrs.get('wind_reference') not in ('east_north','geographic_from_direction'):
      raise ValueError('В NetCDF не подтверждены мгновенный анализ и географическая система ветра.')
@@ -127,6 +127,12 @@ class Workstation(PmcWorkspaceMixin, DerivedProductServiceMixin, ReanalysisMixin
   passport['limitations'].append('Ревизия исходного набора данных не сохранена в кэше; версия нормализатора не выдаётся за ревизию источника.')
   if meta.get('source')=='carra2':
    passport['limitations'].append('CARRA2 использует ERA5 в граничных условиях; сравнение с ERA5 не является независимой проверкой.')
+  return result,u,v,latitude,longitude
+ def experimental_vorticity_850(self,identity,*,target_grid=None):
+  from .pmc_blind_service import _READ
+  with _READ:
+   result,_,_,latitude,longitude=self._verified_pmc_wind(identity)
+  passport=result["passport"]
   if target_grid is not None:
    from .pmc_projection import reproject_vorticity_to_grid
    result=reproject_vorticity_to_grid(result['values'],latitude,longitude,

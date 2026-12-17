@@ -30,7 +30,7 @@ def main():
         path=PurePosixPath(name)
         if path.is_absolute() or '..' in path.parts or any(part in SKIP for part in path.parts):
             return False
-        if path.parts[0]=='config' and not name.endswith(('.example.json','.service.example')):
+        if path.parts[0]=='config' and path.name not in ('calibration.arcm1.json','calibration.arcm2.json') and not name.endswith(('.example.json','.service.example')):
             return False
         if path.parts[0]=='examples' and not (path.name.endswith('_schema.json') or path.name=='README.md'):
             return False

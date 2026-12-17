@@ -330,6 +330,64 @@ def main():
                 page.locator("#pmcPngExport").click()
                 check("Сбой слоя отменяет PNG с явным сообщением", "()=>document.querySelector('#pmcWorkspaceStatus').textContent.includes('Не удалось сохранить PNG')")
                 page.unroute("**/field-render/**")
+                if args.source in ("era5", "merra2"):
+                    page.locator("#pmcAnalysisOpen").click()
+                    page.locator("#pmcCachedField").select_option(identities["wind"])
+                    page.locator("#pmcRunCrs").select_option(args.preset)
+                    page.locator("#pmcRunWidth").select_option(str(args.width))
+                    # Legacy thresholds must not leak into an independent blind request.
+                    page.locator("#pmcThresholdSettings").evaluate("e=>e.open=true")
+                    page.locator("#pmcMinimumThreshold").fill("12")
+                    with page.expect_response("**/api/pmc/blind", timeout=120000) as blind_call:
+                        page.locator("#pmcBlindRun").click()
+                    response = blind_call.value
+                    assert response.ok, response.text()
+                    payload = response.request.post_data_json
+                    assert "thresholds" not in payload and "observation_id" not in payload
+                    assert payload["field_id"] == identities["wind"]
+                    assert payload["context_ids"] == {key: identities[var] for key, var in
+                                                      (("msl", "mslp"), ("lsm", "lsm")) if var in identities}
+                    blind = response.json()
+                    report["blind_result"] = blind
+                    assert blind["maturity"] == "experimental" and "blind" in blind["algorithm_id"]
+                    assert blind["candidate_count"] == len(blind["candidates"])
+                    assert all(c["confirmation_status"] == "not_confirmed" for c in blind["candidates"])
+                    assert sum(blind["rejection_counts"].values()) == blind["rejected_count"]
+                    check("Слепой поиск независим от порогов ζ и спутниковой маски",
+                          """()=>pmcIsBlind(PMCW.result)&&document.querySelector('#pmcBlindResult strong')
+                            &&document.querySelectorAll('#pmcBlindResult .pmc-review-card').length===PMCW.result.candidate_count
+                            &&!document.querySelector('#pmcRunPanel').inert""")
+                    assert page.evaluate("PMCW.result") == blind
+                    page.locator("#pmcBlindResult summary").filter(has_text="Причины отсева").click()
+                    with page.expect_download() as json_download:
+                        page.locator("#pmcBlindResult a[download]").click()
+                    exported = output / "04-blind.json"
+                    json_download.value.save_as(exported)
+                    assert json.loads(exported.read_text(encoding="utf-8")) == blind
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    check("Диагностика и причины отсева помещаются в узком окне, JSON совпадает с расчётом",
+                          "()=>{const d=document.querySelector('#pmcArchiveDialog');return d.scrollWidth<=d.clientWidth+1}")
+                    page.locator("#pmcBlindResult").evaluate("e=>e.scrollIntoView()")
+                    page.screenshot(path=str(output / "05-blind-mobile.png"))
+                    page.set_viewport_size({"width": 1440, "height": 1000})
+                    page.locator("#pmcBlindResult button").filter(has_text="Перейти к карте").click()
+                    check("Переход к слепому поиску очищает пометки и выводы другого анализа",
+                          """()=>!PMCW.annotations.length&&!PMCW.bookmarkId&&!document.querySelector('#pmcWorkspaceNotes').value
+                            &&document.querySelector('#pmcCurrentAnalysis').textContent.includes('Слепой поиск')""")
+                    page.locator("#pmcBookmarkSave").click()
+                    check("Закладка слепого расчёта сохраняется при независимых параметрах",
+                          "()=>PMCW.bookmarkId&&!PMCW.dirty")
+                    blind_bookmark = page.evaluate("async()=> (await api('/api/pmc/bookmark?id='+PMCW.bookmarkId)).bookmark")
+                    assert blind_bookmark["state"]["result"] == blind
+                    assert blind_bookmark["state"]["run"]["thresholds"] is None
+                    page.evaluate("""()=>{const proto=CanvasRenderingContext2D.prototype;window.__pmcExportText=[];window.__pmcFillText=proto.fillText;
+                        proto.fillText=function(...args){window.__pmcExportText.push(String(args[0]));return window.__pmcFillText.apply(this,args);};}""")
+                    with page.expect_download() as png_download:
+                        page.locator("#pmcPngExport").click()
+                    png_download.value.save_as(output / "06-blind.png")
+                    assert page.evaluate("""()=>window.__pmcExportText.some(t=>t.includes('порог Rc'))
+                                            &&window.__pmcExportText.every(t=>!t.includes('undefined')&&!t.includes('Пороги ζ850'))""")
+                    report["checks"].append({"name": "PNG указывает параметры слепого метода", "passed": True})
                 assert not report["browser_errors"], report["browser_errors"]
                 assert all(url.startswith((base, "blob:", "data:")) for _, url in requests), "Unexpected external request"
                 browser.close()

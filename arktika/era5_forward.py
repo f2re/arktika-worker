@@ -22,6 +22,9 @@ from .era5_access import cancelled
 
 COEF_NAME='rtcoef_electro-l_2_msugs_o3co2.dat'
 COEF_ARCHIVE='https://nwp-saf.eumetsat.int/downloads/rtcoef_rttov14/rttov13pred54L/rtcoef_visir_rttov13pred54L_o3co2.tar.bz2'
+# NWP SAF, 54 уровня, 10 каналов (1–10), O3 и CO2. Обновлять после сверки
+# секций IDENTIFICATION, FAST_MODEL_VARIABLES и FILTER_FUNCTIONS.
+COEF_SHA256='7804f06f65bda7f96d3b5f4c95283a409903131224ab239da9aff6cacaa9997e'
 SRF_PATH=Path(__file__).with_name('electrol2_srf.json')
 
 
@@ -48,7 +51,9 @@ def coefficient_info(root):
     with p.open('rb') as f: header=f.read(4096)
     if b'<html' in header.lower() or b'<?xml' in header.lower() or b'\0' in header:
         return {'present':False,'name':COEF_NAME,'error':'Файл rtcoef не является текстовой таблицей.'}
-    sha=digest(p);source=None;origin='local_file_unverified'
+    sha=digest(p);source=None;origin='local_file_verified'
+    if sha!=COEF_SHA256:
+        return {'present':False,'name':COEF_NAME,'error':'SHA-256 таблицы отличается от проверенной версии NWP SAF.'}
     try:
         meta=json.loads(p.with_suffix('.source.json').read_text(encoding='utf-8'))
         if meta.get('sha256')==sha and meta.get('source')==COEF_ARCHIVE:
@@ -116,6 +121,8 @@ def download_coefficients(root,cancel=None,progress=lambda message:None):
                             dst.write(chunk)
                         dst.flush();os.fsync(dst.fileno())
                     if part.stat().st_size!=item.size: raise ValueError('Архив коэффициентов обрезан.')
+                    if digest(part)!=COEF_SHA256:
+                        raise ValueError('SHA-256 таблицы не совпадает с проверенной версией NWP SAF. Проверьте обновление коэффициентов.')
                     os.replace(part,target)
                     info=coefficient_info(root)
                     if not info['present']: raise ValueError(info.get('error','Коэффициенты не распознаны.'))

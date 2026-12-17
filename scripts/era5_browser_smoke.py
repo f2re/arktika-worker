@@ -53,6 +53,7 @@ def main():
             if control['coefficient_error']:raise ValueError('Коэффициенты: SYNTHETIC TEST NETWORK ERROR')
             coefficient.update(present=True,sha256='0'*64,size_bytes=4096)
             return dict(coefficient)
+        stack.enter_context(patch("arktika.orbit.fetch_tle", side_effect=ValueError("Автономная проверка")))
         stack.enter_context(patch('arktika.era5_calculation.download_coefficients',side_effect=download_table))
         stack.enter_context(patch('arktika.auto_calibration.download_coefficients',side_effect=download_table))
         for module in ('arktika.auto_calibration','arktika.era5_workflow'):
@@ -149,6 +150,8 @@ def main():
                     runtime['pyrttov']=True
                     page.evaluate('()=>era5Refresh()')
                     check('Угол не выдуман: он пустой либо явно рассчитан по SGP4','()=>!document.querySelector("#era5GeometryHelp").hidden&&(document.querySelector("#era5Zenith").value===""||Number(document.querySelector("#era5Zenith").value)>0&&document.querySelector("#era5OrbitInfo").textContent.includes("Орбита SGP4"))')
+                    page.evaluate('''()=>{const angle=document.querySelector("#era5Zenith");angle.value="36";document.querySelector("#era5West").dispatchEvent(new Event("input"));}''')
+                    check('Угол старой области сброшен до запроса новой геометрии','()=>document.querySelector("#era5Zenith").value===""&&ERA5_UI.preflight===null')
                     page.locator('#era5Zenith').fill('23');page.locator('#era5Zenith').dispatch_event('change')
                     wait('()=>document.querySelector("#era5Run").dataset.action==="start"')
                     page.locator('#era5Run').click()

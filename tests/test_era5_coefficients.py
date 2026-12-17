@@ -1,5 +1,6 @@
 """Regressions for table preparation without RTTOV. Fixtures are not observations."""
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,8 @@ class Downloader(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.env=patch.dict(os.environ,{},clear=False);self.env.start()
         os.environ.pop('ARKTIKA_ELECTROL_COEF',None)
+        pin=patch('arktika.era5_forward.COEF_SHA256',hashlib.sha256(TABLE).hexdigest())
+        pin.start();self.addCleanup(pin.stop)
     def tearDown(self):self.env.stop();self.tmp.cleanup()
     def download(self,data=None,cancel=None,progress=lambda m:None):
         with patch('urllib.request.build_opener') as opener:
@@ -41,6 +44,15 @@ class Downloader(unittest.TestCase):
         self.assertEqual(info['origin'],'official_https_download')
         with patch('urllib.request.build_opener',side_effect=AssertionError('Must reuse table')):
             self.assertEqual(download_coefficients(self.root)['sha256'],info['sha256'])
+    def test_corruption_detected_on_download_and_cache_reuse(self):
+        changed=TABLE[:-2]+b'4\n'
+        with self.assertRaisesRegex(ValueError,'SHA-256'):
+            self.download(archive_bytes(table=changed))
+        path=self.root/'era5'/COEF_NAME
+        self.assertFalse(path.exists())
+        self.download()
+        path.write_bytes(changed)
+        self.assertFalse(coefficient_info(self.root)['present'])
     def test_cancel_before_network(self):
         cancel=threading.Event();cancel.set()
         with patch('urllib.request.build_opener',side_effect=AssertionError('No network')):

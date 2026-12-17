@@ -38,9 +38,10 @@ class TestCalibrationProfilesValidation(unittest.TestCase):
         self.assertIn("reference", validated)
         self.assertTrue(len(validated["reference"].strip()) > 0)
 
-        # Проверка каналов 4-10
+        # Для 5, 6 и 8 нет опор, тождественная шкала исключена.
         channels = validated["channels"]
-        for ch in ("4", "5", "6", "7", "8", "9", "10"):
+        self.assertEqual(set(channels), {"4","7","9","10"})
+        for ch in ("4", "7", "9", "10"):
             self.assertIn(ch, channels, f"Канал {ch} должен быть объявлен")
             c = channels[ch]
             self.assertEqual(c.get("units"), "K")
@@ -61,7 +62,8 @@ class TestCalibrationProfilesValidation(unittest.TestCase):
         self.assertIn("reference", validated)
 
         channels = validated["channels"]
-        for ch in ("4", "5", "6", "7", "8", "9", "10"):
+        self.assertEqual(set(channels), {"4","7","9","10"})
+        for ch in ("4", "7", "9", "10"):
             self.assertIn(ch, channels)
             c = channels[ch]
             self.assertEqual(c.get("units"), "K")
@@ -151,7 +153,8 @@ class TestCalibrationPlatformIsolation(unittest.TestCase):
         for ch in ("4", "7", "9", "10"):
             self.assertNotIn(ch, issues1)
             self.assertIn(ch, cal_config1["channels"])
-            self.assertEqual(cal_config1["channels"][ch]["status"], "declared")
+            self.assertEqual(cal_config1["channels"][ch]["status"], "assumed")
+            self.assertEqual(cal_config1["channels"][ch]["valid_dn"], self.app.cal["channels"][ch]["valid_dn"])
             self.assertEqual(cal_config1["channels"][ch]["applicability_platform"], "ARCM1")
 
 
@@ -169,6 +172,14 @@ class TestProductGenerationWithCalibration(unittest.TestCase):
     def test_declared_calibration_product_passport(self):
         cal = reanalysis_calibration_profile("ARCM1")
         target_dir = self.root / "products"
+        # Исходный тестовый набор содержит значения вне диапазона модели.
+        with self.assertRaisesRegex(ValueError, "Нет общих валидных"):
+            build_product(self.scene, target_dir, {"product": "micro24", "preset": "barents", "width": 256}, cal)
+        for ch in ("7", "9", "10"):
+            with rasterio.open(self.scene["channels"][ch]["path"], "r+") as ds:
+                values=ds.read(1)
+                values[values!=0]=279
+                ds.write(values,1)
 
         product = build_product(
             self.scene,
@@ -177,7 +188,7 @@ class TestProductGenerationWithCalibration(unittest.TestCase):
             cal,
         )
 
-        self.assertEqual(product["calibration_status"], "declared")
+        self.assertEqual(product["calibration_status"], "assumed")
         passport = product.get("passport")
         self.assertIsNotNone(passport, "Паспорт продукта должен быть сформирован")
 
@@ -185,13 +196,14 @@ class TestProductGenerationWithCalibration(unittest.TestCase):
         validate_product_passport(passport)
 
         cal_meta = passport["calibration"]
-        self.assertEqual(cal_meta["status"], "declared")
+        self.assertEqual(cal_meta["status"], "assumed")
         self.assertEqual(cal_meta["version"], "calibration-config-v1")
 
         channels_prov = cal_meta.get("channels", [])
         self.assertTrue(len(channels_prov) > 0)
         for prov in channels_prov:
-            self.assertEqual(prov["status"], "declared")
+            self.assertEqual(prov["status"], "assumed")
+            self.assertEqual(prov["valid_dn"], cal["channels"][str(prov["channel"])]["valid_dn"])
             self.assertEqual(prov["units"], "K")
             self.assertEqual(prov["applicability_platform"], "ARCM1")
             self.assertGreater(prov["scale"], 0)

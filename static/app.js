@@ -129,8 +129,21 @@ function pmcReadThresholds(){
 function pmcRunPanel(){
   if($('#pmcRunPanel'))return;
   const panel=document.createElement('section');panel.id='pmcRunPanel';panel.className='pmc-run-panel';
-  panel.innerHTML=`<h3>Один кэшированный ветровой срок</h3><p class="micro">Экспериментальный расчёт относительной завихрённости 850 гПа. Он не загружает данные и не подтверждает ПМЦ. Для CARRA2 используются 2-D геолокация и производные по криволинейной сетке; реальные метаданные и метеорологическая точность отдельно не валидированы.</p><label>Готовое поле<select id="pmcCachedField"><option value="">Загружаю список…</option></select></label><div class="row"><label>Проекция<select id="pmcRunCrs"><option value="arctic">Арктика · EPSG:3413</option><option value="barents">Баренцево море · EPSG:3995</option><option value="kara">Карское море · EPSG:3576</option></select></label><label>Размер сетки<select id="pmcRunWidth"><option>512</option><option selected>768</option><option>1024</option></select></label></div><details><summary>Добавить спутниковую маску для сравнения</summary><p class="micro">Только локальный пакет из двух одноканальных GeoTIFF 0/1 на одной проецированной сетке и JSON-паспорта. Требуются источник, продукт, срок UTC, идентификатор и точные параметры сетки. Пакет до 16 МиБ; сравнение — пространственное, экспериментальное.</p><p class="micro"><a href="/docs/PMC_OBSERVATIONS.md" target="_blank" rel="noopener">Схема sidecar и пример</a></p><label>Разметка labels.tif<input id="pmcObsLabels" type="file" accept=".tif,.tiff,image/tiff"></label><label>Покрытие coverage.tif<input id="pmcObsCoverage" type="file" accept=".tif,.tiff,image/tiff"></label><label>Паспорт metadata.json<input id="pmcObsMetadata" type="file" accept=".json,application/json"></label><button id="pmcObsPreview" type="button" class="tonal">Проверить пакет без сохранения</button><button id="pmcObsImport" type="button" class="tonal" disabled>Сохранить проверенный пакет</button><p id="pmcObsStatus" class="micro" role="status" aria-live="polite">Сравнение не выбрано.</p><label>Маска для этого расчёта<select id="pmcObservation"><option value="">Без спутникового сравнения</option></select></label></details><button id="pmcRunButton" class="tonal full">Рассчитать кандидаты из кэша</button><div id="pmcRunResult" role="status" aria-live="polite"></div>`;
-  const plan=$('#pmcArchivePlan');plan.before(panel);
+  panel.innerHTML=`<h3>Анализ по локальным данным</h3><label>Ветер на уровне 850 гПа · первый срок<select id="pmcCachedField"><option value="">Загружаю список…</option></select></label><div class="row"><label>Проекция<select id="pmcRunCrs"><option value="arctic">Арктика · EPSG:3413</option><option value="barents">Баренцево море · EPSG:3995</option><option value="kara">Карское море · EPSG:3576</option></select></label><label>Размер сетки<select id="pmcRunWidth"><option>512</option><option selected>768</option><option>1024</option></select></label></div>
+    <section class="pmc-blind" aria-labelledby="pmcBlindTitle">
+      <h3 id="pmcBlindTitle">Слепой поиск ПМЦ</h3>
+      <p class="micro">Ищем центры в пределах выбранной карты без спутникового целеуказания. Вращение, размер, форму и концентрацию вихря рассчитываем на исходной сетке ветра.</p>
+      <label>Период поиска<select id="pmcBlindEnd"></select></label>
+      <p id="pmcBlindInputs" role="status" class="micro"></p>
+      <button id="pmcBlindRun" type="button" class="primary full" disabled>Найти кандидатов ПМЦ</button>
+    </section>
+    <div id="pmcBlindResult" role="status"></div>
+    <h3>Поиск по порогам завихрённости</h3>
+    <p class="micro">Используется только первый срок. Для CARRA2 используются производные по криволинейной сетке, реальные метаданные и метеорологическая точность отдельно не валидированы.</p>
+    <details><summary>Добавить спутниковую маску для сравнения</summary><p class="micro">Только локальный пакет из двух одноканальных GeoTIFF 0/1 на одной проецированной сетке и JSON-паспорта. Требуются источник, продукт, срок UTC, идентификатор и точные параметры сетки. Пакет до 16 МиБ; сравнение — пространственное, экспериментальное.</p><p class="micro"><a href="/docs/PMC_OBSERVATIONS.md" target="_blank" rel="noopener">Схема sidecar и пример</a></p><label>Разметка labels.tif<input id="pmcObsLabels" type="file" accept=".tif,.tiff,image/tiff"></label><label>Покрытие coverage.tif<input id="pmcObsCoverage" type="file" accept=".tif,.tiff,image/tiff"></label><label>Паспорт metadata.json<input id="pmcObsMetadata" type="file" accept=".json,application/json"></label><button id="pmcObsPreview" type="button" class="tonal">Проверить пакет без сохранения</button><button id="pmcObsImport" type="button" class="tonal" disabled>Сохранить проверенный пакет</button><p id="pmcObsStatus" class="micro" role="status" aria-live="polite">Сравнение не выбрано.</p><label>Маска для этого расчёта<select id="pmcObservation"><option value="">Без спутникового сравнения</option></select></label></details><button id="pmcRunButton" class="tonal full">Найти пики завихрённости</button><div id="pmcRunResult" role="status" aria-live="polite"></div>`;
+  $('#pmcArchiveDialog .dialog-head').after(panel);
+  pmcBindBlindControls();
+  panel.after($('#pmcThresholdSettings'));
   $('#pmcRunButton').addEventListener('click',()=>runPmcCached().catch(e=>{pmcClearOverlay();pmcRunMessage(e.message,'error-text');}));
   $('#pmcObsPreview').addEventListener('click',()=>previewPmcObservation().catch(e=>{$('#pmcObsStatus').textContent='Пакет не прошёл предварительную проверку: '+e.message;$('#pmcObsStatus').className='error-text';$('#pmcObsImport').disabled=true;}));
   $('#pmcObsImport').addEventListener('click',()=>importPmcObservation().catch(e=>{$('#pmcObsStatus').textContent='Импорт отклонён: '+e.message;$('#pmcObsStatus').className='error-text';}));
@@ -173,7 +186,7 @@ async function importPmcObservation(){
     const select=$('#pmcObservation'),option=document.createElement('option');option.value=result.observation_id;option.textContent=`${result.observation.source} · ${result.observation.valid_time} · ${result.observation.product}`;select.append(option);select.value=option.value;select.dispatchEvent(new Event('change'));$('#pmcObsStatus').textContent='Маска сохранена локально со статусом imported_unverified. Сравнение — пиксельное совпадение масок, не метеорологическая проверка.';$('#pmcObsStatus').className='micro';delete button.dataset.sourceHash;
   }finally{button.disabled=!button.dataset.sourceHash;$('#pmcObsPreview').disabled=false;fileInputs.forEach(input=>input.disabled=false);}
 }
-function pmcClearResult(){const root=$('#pmcRunResult');for(const link of root.querySelectorAll('a[download][href^="blob:"]'))URL.revokeObjectURL(link.href);root.replaceChildren();}
+function pmcClearResult(){for(const root of [$('#pmcRunResult'),$('#pmcBlindResult')]){for(const link of root.querySelectorAll('a[download][href^="blob:"]'))URL.revokeObjectURL(link.href);root.replaceChildren();}}
 function pmcRunMessage(message,kind='notice'){const root=$('#pmcRunResult');pmcClearResult();if(!message)return;const p=document.createElement('p');p.className=kind;p.textContent=message;root.append(p);}
 function pmcClearOverlay(){
   $('#pmcOverlay')?.replaceChildren();
@@ -181,10 +194,10 @@ function pmcClearOverlay(){
 }
 function pmcCachedChoices(fields){
   const select=$('#pmcCachedField'),eligible=(Array.isArray(fields)?fields:[]).filter(f=>f&&['era5','carra2','merra2'].includes(f.source)&&f.variable==='wind'&&Number(f.level)===850&&!f.difference_of);
-  select.replaceChildren();if(!eligible.length){const o=document.createElement('option');o.value='';o.textContent='Нет подходящего кэшированного поля';select.append(o);select.disabled=true;$('#pmcRunButton').disabled=true;return;}
+  S.pmcCachedFields=fields||[];select.replaceChildren();if(!eligible.length){const o=document.createElement('option');o.value='';o.textContent='Нет подходящего кэшированного поля';select.append(o);select.disabled=true;$('#pmcRunButton').disabled=true;pmcBlindChoices();return;}
   select.disabled=false;
-  for(const f of eligible){const o=document.createElement('option');o.value=f.id;o.textContent=`${PMC_SOURCE_LABELS[f.source]} · ветер 850 гПа · ${String(f.time||'срок неизвестен').replace('T',' ').replace('Z',' UTC')}`;select.append(o);}
-  $('#pmcRunButton').disabled=false;
+  for(const f of eligible){const o=document.createElement('option');o.value=f.id;o.textContent=`${PMC_SOURCE_LABELS[f.source]} · ${pmcTime(f.time)} · ${f.area?.join(' / ')||''} · ${f.id.slice(0,6)}`;select.append(o);}
+  $('#pmcRunButton').disabled=false;pmcBlindChoices();
 }
 function pmcGridForRun(map,area,width){
   const preset=area.preset,definition=S.registry?.presets?.[preset],g=map?.grid;
@@ -241,7 +254,9 @@ function pmcRenderSatellite(comparison,root){
   pmcText(root,'p',`Перекрытие масок: IoU ${format(metrics.intersection_over_union)} · POD ${format(metrics.probability_of_detection)} · FAR ${format(metrics.false_alarm_ratio)}.`,'micro');
 }
 function pmcRenderRunResult(r){
-  const root=$('#pmcRunResult');pmcClearResult();
+  pmcClearResult();
+  if(pmcIsBlind(r)){pmcRenderBlindResult(r);return;}
+  const root=$('#pmcRunResult');
   const box=document.createElement('div');box.className='pmc-run-result';
   const title=document.createElement('strong');title.textContent=`Экспериментальные кандидаты · ${Number(r.candidate_count)||0}`;box.append(title);
   const summary=document.createElement('p');summary.textContent=`${PMC_SOURCE_LABELS[r.source]||r.source} · 850 гПа · ${String(r.valid_time||'срок неизвестен').replace('T',' ').replace('Z',' UTC')} · ${r.algorithm_id||'алгоритм'} ${r.algorithm_version||''}`;box.append(summary);
@@ -266,7 +281,7 @@ function pmcDrawOverlay(r){
   if(g.bounds.length!==4||!g.bounds.every(Number.isFinite)||right<=left||top<=bottom)return false;
   const [a,b,c,d,e,f]=transform;
   let layer=$('#pmcOverlay');if(!layer){layer=svgEl('g',{id:'pmcOverlay','aria-label':'Экспериментальные точки кандидатов'});$('#mapContent').append(layer);}
-  const description=`Пики модельных кандидатов · ${PMC_SOURCE_LABELS[r.source]||r.source||'источник неизвестен'} · ${pmcTime(r.valid_time)}`;
+  const description=`${pmcIsBlind(r)?'Слепой поиск · кандидаты ПМЦ':'Пики модельных кандидатов'} · ${PMC_SOURCE_LABELS[r.source]||r.source||'источник неизвестен'} · ${pmcTime(r.valid_time)}`;
   layer.setAttribute('aria-label',description);
   for(const candidate of r.candidates||[]){
     const geometry=candidate.geometry;
@@ -280,7 +295,7 @@ function pmcDrawOverlay(r){
       if(paths.length)layer.append(svgEl('path',{d:paths.join(' '),fill:'#c084fc','fill-opacity':'.18',stroke:'#c084fc','stroke-width':1.5,'fill-rule':'evenodd','vector-effect':'non-scaling-stroke','pointer-events':'none','data-candidate-region':candidate.candidate_id||''}));
     }
     const rc=candidate.peak_pixel_rc;if(!Array.isArray(rc)||rc.length!==2||!rc.every(Number.isFinite))continue;
-    const [row,col]=rc;if(row<0||row>=rg.height||col<0||col>=rg.width)continue;
+    const [row,col]=rc;if(row<-.5||row>=rg.height-.5||col<-.5||col>=rg.width-.5)continue;
     const dx=c+a*(col+.5)+b*(row+.5),dy=f+d*(col+.5)+e*(row+.5);
     if(dx<left||dx>right||dy<bottom||dy>top)continue;
     const x=(dx-left)*g.width/(right-left),y=(top-dy)*g.height/(top-bottom);
@@ -294,8 +309,8 @@ function pmcDrawOverlay(r){
 async function runPmcCached(){
   const fieldId=$('#pmcCachedField').value;if(!fieldId)throw Error('В кэше нет подходящего ветрового поля ERA5/CARRA2/MERRA-2 850 гПа. Откройте «Пространственные поля» и подготовьте срок отдельно.');
   const thresholds=pmcReadThresholds();
-  const controls=[...['#pmcCachedField','#pmcRunCrs','#pmcRunWidth','#pmcObservation'].map(selector=>$(selector)),...pmcThresholdControls()];
-  const selection=controls.map(control=>control.value);
+  const controls=[...['#pmcCachedField','#pmcRunCrs','#pmcRunWidth','#pmcObservation','#pmcBlindRun','#pmcBlindEnd'].map(selector=>$(selector)),...pmcThresholdControls()];
+  const selection=controls.map(control=>control.value),disabled=controls.map(control=>control.disabled);
   pmcClearOverlay();$('#pmcRunButton').disabled=true;controls.forEach(control=>control.disabled=true);pmcRunMessage('Считаю только выбранное поле из локального кэша…');
   try{
     const area=await api('/api/map?'+qs({preset:selection[1],width:selection[2]}));
@@ -306,8 +321,8 @@ async function runPmcCached(){
     const result=await api('/api/pmc/run',body);
     if(result.status!=='completed'||result.maturity!=='experimental'||result.field_id!==fieldId)throw Error('Ответ API не соответствует контракту экспериментального расчёта.');
     if(controls.some((control,index)=>control.value!==selection[index]))throw Error('Параметры изменились во время расчёта. Запустите его снова.');
-    await pmcPresentResult(result);
-  }finally{controls.forEach(control=>control.disabled=false);$('#pmcRunButton').disabled=!$('#pmcCachedField').value;}
+    if(!await pmcPresentResult(result))pmcRunMessage('Открытие отменено. Прежний анализ сохранён на карте.');
+  }finally{controls.forEach((control,i)=>control.disabled=disabled[i]);$('#pmcRunButton').disabled=!$('#pmcCachedField').value;}
 }
 function pmcFeedback(message,kind='notice'){$('#pmcArchiveFeedback').replaceChildren();if(!message)return;const p=document.createElement('p');p.className=kind;p.textContent=message;$('#pmcArchiveFeedback').append(p);}
 function pmcRenderSources(sources){
@@ -326,12 +341,13 @@ function pmcObservationChoices(observations){
 async function openPmcArchive(){
   const previousField=$('#pmcCachedField')?.value,previousObservation=$('#pmcObservation')?.value;
   const previousSources=$$('[name="pmcArchiveSource"]').length?$$('[name="pmcArchiveSource"]:checked').map(input=>input.value):null;
-  pmcInvalidateArchivePlan();pmcRunPanel();pmcClearOverlay();pmcClearResult();pmcCachedChoices([]);$('#pmcCachedField').options[0].textContent='Загружаю список…';$('#pmcArchivePlan').disabled=true;$('#pmcArchiveSources').textContent='Проверяю зарегистрированные адаптеры…';open('#pmcArchiveDialog');
+  pmcInvalidateArchivePlan();pmcRunPanel();pmcClearOverlay();pmcClearResult();pmcCachedChoices([]);$('#pmcCachedField').options[0].textContent='Загружаю список…';$('#pmcArchivePlan').disabled=true;$('#pmcArchiveSources').textContent='Проверяю зарегистрированные адаптеры…';open('#pmcArchiveDialog');$('#pmcArchiveDialog').scrollTop=0;
   $('#pmcArchiveTask').replaceChildren();pmcText($('#pmcArchiveTask'),'p','Загружаю состояние архива…').setAttribute('role','status');
   void pmcRefreshArchiveTask();
   try{const state=await api('/api/reanalysis/state');S.pmcArchiveFields=state.fields||[];pmcRenderSources(state.catalogue?.sources||[]);pmcCachedChoices(state.fields||[]);const observations=await api('/api/pmc/observations');pmcObservationChoices(observations.observations||[]);
     if(previousSources)$$('[name="pmcArchiveSource"]').forEach(input=>input.checked=previousSources.includes(input.value));
     if(previousField&&[...$('#pmcCachedField').options].some(option=>option.value===previousField))$('#pmcCachedField').value=previousField;
+    pmcBlindChoices();
     if(previousObservation&&[...$('#pmcObservation').options].some(option=>option.value===previousObservation))$('#pmcObservation').value=previousObservation;
   }
   catch(e){$('#pmcArchiveSources').textContent='Не удалось прочитать каталог адаптеров.';pmcFeedback('Проверка архива недоступна: '+e.message,'error-text');}
@@ -422,7 +438,15 @@ async function pmcRefreshArchivePrepare(){
     if(task.status==='needs_action'&&task.needs_action){S.pmcPrepareNeedsAction=task.needs_action;const button=document.createElement('button');button.type='button';button.dataset.pmcAction='';button.className='tonal';button.textContent='Настроить доступ к '+(PMC_SOURCE_LABELS[task.needs_action.source]||task.needs_action.source);button.onclick=()=>{FIELDS.accessReturn=task.needs_action.source;openSourceAccess(task.needs_action.source);};root.append(button);}
     else if(task.status==='ready'&&root.dataset.readyId!==task.id){
       S.pmcPrepareNeedsAction=null;
-      try{const state=await api('/api/reanalysis/state');S.pmcArchiveFields=state.fields||[];}catch{}
+      try{
+        const state=await api('/api/reanalysis/state'),previous=$('#pmcCachedField').value;
+        S.pmcArchiveFields=state.fields||[];FIELDS.fields=S.pmcArchiveFields;
+        if(!$('#pmcRunPanel').inert){
+          pmcCachedChoices(S.pmcArchiveFields);
+          if(S.pmcArchiveFields.some(item=>item.id===previous))$('#pmcCachedField').value=previous;
+          pmcBlindChoices();
+        }
+      }catch{}
       pmcRenderArchiveFields(S.pmcArchivePlan);
       root.dataset.readyId=task.id;
     }

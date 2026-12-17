@@ -65,6 +65,20 @@ class PmcWorkspacePersistence(unittest.TestCase):
         self.assertEqual(len(self.app.pmc_bookmarks()["bookmarks"]), 1)
         self.assertNotIn("state", self.app.pmc_bookmarks()["bookmarks"][0])
 
+    def test_blind_snapshot_checks_context_outside_layer_stack(self):
+        state = workspace()
+        state["result"].update(algorithm_id="arktika.experimental_blind_pmc",
+            field_passport=dict(source_field_id="a"*24,claimed_source_file_sha256="1"*64),
+            context_ids=dict(lsm="b"*24),
+            detector_passport=dict(wind_sha256="1"*64,context_sha256=dict(lsm="2"*64)))
+        saved = self.app.pmc_bookmark_save({"title":"Анализ","state":state})["bookmark"]
+        with patch.object(self.app,"field",return_value={"sha256":"1"*64}):
+            info = self.app.pmc_bookmark(saved["id"])["bookmark"]["availability"]
+        self.assertEqual(info["changed_fields"],["b"*24])
+        state["result"]["detector_passport"]["context_sha256"] = {}
+        with self.assertRaises(ValueError):
+            validate_workspace(state)
+
     def test_update_keeps_identity_and_creation_time_then_delete(self):
         first = self.app.pmc_bookmark_save({"title": "Первый", "state": workspace()})["bookmark"]
         second = self.app.pmc_bookmark_save({"id": first["id"], "title": "Уточнённый", "notes": "Новая заметка", "state": workspace()})["bookmark"]

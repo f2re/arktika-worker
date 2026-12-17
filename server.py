@@ -220,6 +220,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/pmc/archive/prepare/resume':result=app.pmc_archive_prepare_resume(data)
             elif path=='/api/pmc/archive/resume':result=app.pmc_archive_resume(data)
             elif path=='/api/pmc/archive/cancel':result=app.pmc_archive_cancel(data)
+            elif path=='/api/pmc/blind':
+                from arktika.pmc_blind_service import run_blind
+                result=run_blind(app,data)
             elif path=='/api/pmc/run':
                 # Single cached field only. This route never fetches data and
                 # intentionally does not accept client-supplied scientific arrays.
@@ -414,6 +417,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(500,{'error':'Внутренняя ошибка: '+redact(e)})
 
 
+def load_local_config(cfg_path, config_dir):
+    """Использовать только настройки оператора. Примеры шкал не являются данными прибора."""
+    cfg=json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
+    user_profile=config_dir/'calibration.json'
+    if 'calibration' not in cfg and user_profile.is_file():
+        cfg['calibration']=json.loads(user_profile.read_text(encoding='utf-8'))
+    return cfg
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description='Арктика-М: локальный веб-каталог и загрузчик')
     parser.add_argument('--port',type=int,default=8765)
@@ -435,15 +447,7 @@ def main(argv=None):
             print(url)
             if not args.no_browser:webbrowser.open(url)
         return
-    cfg_path=Path(args.config)
-    cfg=json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
-    if 'calibration' not in cfg:
-        for cal_candidate in (ROOT/'config'/'calibration.json', ROOT/'config'/'calibration.arcm1.json', ROOT/'config'/'calibration.example.json'):
-            if cal_candidate.is_file():
-                try:
-                    cfg['calibration']=json.loads(cal_candidate.read_text(encoding='utf-8'))
-                    break
-                except Exception:pass
+    cfg=load_local_config(Path(args.config),ROOT/'config')
     token=Path(args.token_file).read_text(encoding='utf-8').strip() if args.token_file else os.environ.pop('GPTL_TOKEN','')
     app=Workstation(args.data_dir,args.download_dir or cfg.get('download_dir'),token,config=cfg)
     app.client.oauth.update(app.store.setting('oauth',{}))

@@ -29,9 +29,6 @@ def validate_calibration(config):
   for key,c in config['channels'].items():
    if str(key) not in {str(i) for i in range(4,11)} or not isinstance(c,dict) or c.get('units')!='K' or c.get('status') not in ('metadata','declared','assumed'):raise CalibrationError('Неверная шкала ИК-канала.')
    affine_values(c.get('scale'),c.get('offset'))
-   if c.get('enforce_valid_dn'):
-    bounds=c.get('valid_dn')
-    if not isinstance(bounds,list) or len(bounds)!=2 or not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) for v in bounds) or bounds[0]>=bounds[1]:raise CalibrationError('Неверный диапазон опорной калибровки.')
  if mode=='declared':
   if not isinstance(config.get('reference'),str) or not config['reference'].strip() or not isinstance(config.get('channels'),dict) or not config['channels']:raise CalibrationError('Нужны источник и коэффициенты калибровки.')
   for ch,c in config['channels'].items():
@@ -41,34 +38,30 @@ def validate_calibration(config):
     valid=valid and math.isfinite(scale) and math.isfinite(offset) and scale>0
    except (KeyError,TypeError,ValueError):valid=False
    if not valid:raise CalibrationError('Яркостная температура: ИК-каналы 4–10, положительный scale, конечный offset, units=K. Видимые каналы 1–3 не переводятся в K.')
+   if c.get('status','declared') not in ('declared','assumed'):
+    raise CalibrationError('Неверный статус объявленной шкалы.')
+ if mode in ('declared','custom'):
+  for c in config['channels'].values():
+   if 'valid_dn' in c or c.get('enforce_valid_dn'):
+    bounds=c.get('valid_dn')
+    if (not isinstance(bounds,list) or len(bounds)!=2
+        or not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) for v in bounds)
+        or bounds[0]>=bounds[1]):
+     raise CalibrationError('Неверный диапазон опорной калибровки.')
  return config
 
 def reanalysis_calibration_profile(platform='ARCM1'):
- """Объявленный профиль калибровки МСУ-ГС/А по данным реанализа ERA5 и RTTOV 13.2."""
+ """Загрузить исследовательский пример только по явному запросу."""
  if platform not in ('ARCM1', 'ARCM2'):
   raise CalibrationError('Аппарат калибровки должен быть ARCM1 или ARCM2.')
  cfg_file = Path(__file__).resolve().parent.parent / 'config' / f'calibration.{platform.lower()}.json'
- if cfg_file.is_file():
-  try:
-   loaded = json.loads(cfg_file.read_text(encoding='utf-8'))
-   return validate_calibration(loaded)
-  except Exception:
-   pass
- channels = {
-  '4': {'scale': 0.32358579880773164, 'offset': 188.32723248948224, 'units': 'K', 'valid_dn': [275.1, 281.0], 'rmse_k': 0.402},
-  '5': {'scale': 1.0, 'offset': 0.0, 'units': 'K', 'note': 'Канал водяного пара (6.7 мкм): номинальная шкала GPTL L2IR'},
-  '6': {'scale': 1.0, 'offset': 0.0, 'units': 'K', 'note': 'Канал водяного пара (8.0 мкм): номинальная шкала GPTL L2IR'},
-  '7': {'scale': 0.26582552320875313, 'offset': 208.35892622746917, 'units': 'K', 'valid_dn': [273.3, 280.0], 'rmse_k': 0.500},
-  '8': {'scale': 1.0, 'offset': 0.0, 'units': 'K', 'note': 'Озонный канал (9.7 мкм): номинальная шкала GPTL L2IR'},
-  '9': {'scale': 0.33474170256979385, 'offset': 189.59910915540465, 'units': 'K', 'valid_dn': [278.0, 284.0], 'rmse_k': 0.512},
-  '10': {'scale': 0.4499857548837003, 'offset': 157.26534702935115, 'units': 'K', 'valid_dn': [278.0, 283.0], 'rmse_k': 0.448},
- }
- reference = (
-  'Калибровка МСУ-ГС/А КА «Арктика-М» №1 по данным реанализа ERA5 (ECMWF) и модели RTTOV 13.2 / спектральный аналог МСУ-ГС (безоблачные морские полигоны, RMSE <= 0.5 K)'
-  if platform == 'ARCM1' else
-  'Калибровка МСУ-ГС/А КА «Арктика-М» №2 по согласованным интеркалибровочным опорам реанализа ERA5 (ARCM2)'
- )
- return validate_calibration({'mode': 'declared', 'platform': platform, 'reference': reference, 'channels': channels})
+ try:
+  loaded = validate_calibration(json.loads(cfg_file.read_text(encoding='utf-8')))
+ except (OSError,ValueError) as exc:
+  raise CalibrationError('Не удалось прочитать профиль калибровки '+platform) from exc
+ if loaded.get('platform')!=platform or loaded.get('mode')!='declared':
+  raise CalibrationError('Профиль не соответствует выбранному аппарату.')
+ return loaded
 
 def calibration(ds,ch,config):
  validate_calibration(config);mode=config.get('mode','unknown')
@@ -79,7 +72,7 @@ def calibration(ds,ch,config):
  if mode=='declared':
   c=config.get('channels',{}).get(str(ch))
   if not c:raise CalibrationError('Нет коэффициентов канала '+str(ch))
-  return float(c['scale']),float(c['offset']),'K','declared',config['reference']
+  return float(c['scale']),float(c['offset']),'K',c.get('status','declared'),config['reference']
  if mode=='custom' and str(ch) in config.get('blocked',[]):return 1.,0.,'DN','unknown','Противоречивые метаданные: автоматическая шкала отключена'
  if mode=='custom' and str(ch) in config['channels']:
   c=config['channels'][str(ch)]
@@ -93,8 +86,8 @@ def calibration(ds,ch,config):
 def apply_scale(values,ch,config,scale,offset):
  """Одна область применимости для растра, точки и маршрута."""
  a=np.asarray(values,dtype=float);result=a*scale+offset
- entry=config.get('channels',{}).get(str(ch),{})
- if entry.get('enforce_valid_dn'):
+ entry=config.get('channels',{}).get(str(ch),{}) if config.get('mode') in ('custom','declared') else {}
+ if 'valid_dn' in entry:
   lo,hi=entry['valid_dn'];result=np.where((a>=lo)&(a<=hi),result,np.nan)
  return float(result) if result.ndim==0 else result
 
@@ -112,7 +105,7 @@ def read_grid(path,ch,g,cal,kelvin_required=False):
                    resolution=[float(ds.res[0]),float(ds.res[1])],
                    resolution_units='degrees' if ds.crs.is_geographic else 'm',
                    nodata=ds.nodata if ds.nodata is None or math.isfinite(float(ds.nodata)) else None)
-  return out,dict(channel=ch,units=unit,status=status,reference=reference,scale=scale,offset=offset,source_crs=ds.crs.to_string(),source_shape=[ds.height,ds.width],source_grid=source_grid,valid_dn=cal.get('channels',{}).get(str(ch),{}).get('valid_dn') if cal.get('channels',{}).get(str(ch),{}).get('enforce_valid_dn') else None)
+  return out,dict(channel=ch,units=unit,status=status,reference=reference,scale=scale,offset=offset,source_crs=ds.crs.to_string(),source_shape=[ds.height,ds.width],source_grid=source_grid,valid_dn=cal.get('channels',{}).get(str(ch),{}).get('valid_dn') if cal.get('mode') in ('custom','declared') else None)
 def stretch(a,lo,hi,gamma=1):
  if not hi>lo or gamma<=0:raise ValueError('Неверная цветовая шкала.')
  return np.power(np.clip((a-lo)/(hi-lo),0,1),1/gamma)
@@ -125,6 +118,9 @@ def stats(a):
  return dict(min=float(v.min()),max=float(v.max()),p02=float(np.percentile(v,2)),p98=float(np.percentile(v,98)),count=int(v.size))
 
 def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
+ validate_calibration(cal)
+ if cal.get('platform') and cal['platform']!=scene['platform']:
+  raise CalibrationError('Профиль калибровки задан для другого аппарата.')
  product=request.get('product','channel');ch=int(request.get('channel',9));g=grid(request.get('preset','arctic'),request.get('width',1000))
  required=RECIPES[product]['channels'] if product in RECIPES else {'channel':[ch],'difference':[9,10],'indicators':[4,9,10],'phase':[7,9,10]}.get(product)
  if not required:raise ValueError('Этот продукт ещё не реализован; см. реестр.')
@@ -132,12 +128,17 @@ def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
  if missing:raise ValueError('Нет каналов: '+', '.join(map(str,missing)))
  arrays={};metas=[];inputs=[]
  for c in required:
+  entry=cal.get('channels',{}).get(str(c),{})
+  if entry.get('applicability_platform',scene['platform'])!=scene['platform']:
+   raise CalibrationError('Шкала канала задана для другого аппарата.')
   if cancel and cancel.is_set():
    from .network import Cancelled
    raise Cancelled()
   p=Path(scene['channels'][str(c)]['path']);progress('Перепроецирование канала '+str(c))
   before=p.stat();a,m=read_grid(p,c,g,cal,product!='channel');sha=digest(p,cancel);after=p.stat()
   if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):raise ValueError('Исходный файл изменился во время чтения. Повторите расчёт.')
+  if entry.get('source_sha256') and entry['source_sha256']!=sha:
+   raise CalibrationError('Исходный канал изменился после калибровки.')
   arrays[c]=a;metas.append(m)
   inputs.append(dict(channel=c,filename=p.name,sha256=sha,size=after.st_size))
  common=np.logical_and.reduce([np.isfinite(a) for a in arrays.values()])
@@ -181,7 +182,7 @@ def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
   title='Спектральные признаки';legend.update(units='class',quantity_kind='categorical',classes=FLAGS,meaning='Не карта ОЯ и не маска облачности. Холодная поверхность тоже может иметь холодный сигнал. Приоритет: качество → ночной признак → холодный сигнал → прочее.')
  if field is not None:field=np.where(valid,field,np.nan).astype('float32')
  rgb[~valid]=0;rgba=np.dstack([rgb,np.where(valid,255,0).astype('uint8')])
- identity=hashlib.sha256(json.dumps(dict(inputs=inputs,request=request,cal=cal,grid={k:v for k,v in g.items() if k!='transform'},recipe=RECIPES.get(product),rules=THRESHOLDS,rules_version=VERSION,version='0.2.3',passport_schema=SCHEMA_VERSION),sort_keys=True).encode()).hexdigest()[:24]
+ identity=hashlib.sha256(json.dumps(dict(inputs=inputs,request=request,cal=cal,grid={k:v for k,v in g.items() if k!='transform'},recipe=RECIPES.get(product),rules=THRESHOLDS,rules_version=VERSION,version='0.2.4',passport_schema=SCHEMA_VERSION),sort_keys=True).encode()).hexdigest()[:24]
  final=Path(root)/identity
  cached=load_cached_product(root,identity)
  if cached is not None:return cached
@@ -198,7 +199,7 @@ def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
  with rasterio.open(target/'quality.tif','w',count=1,dtype='uint8',**profile) as ds:ds.write(qc,1);ds.update_tags(**tags)
  Image.fromarray(rgba).save(target/'map.png')
  night=np.zeros((*sun.shape,4),dtype='uint8');night[:,:,:3]=[13,26,50];night[:,:,3]=np.where(sun<0,90,0);Image.fromarray(night).save(target/'night.png')
- algorithm_version='0.2.3'
+ algorithm_version='0.2.4'
  legend.update(title=title,scene_time=scene['time'],scene_id=scene['id'],product=product,status=status,valid_pixels=int(valid.sum()),total_pixels=int(valid.size),version=algorithm_version)
  meta=dict(id=identity,scene_id=scene['id'],platform=scene['platform'],time=scene['time'],product=product,title=title,calibration_status=status,time_assumed=scene.get('time_assumed',True),grid={k:v for k,v in g.items() if k!='transform'},transform=list(g['transform'])[:6],inputs=inputs,request=request,calibration_config=cal,legend=legend,files=['map.png','night.png','display.tif','quality.tif','legend.json','product.json','report.html'])
  meta['source_grids']=[m['source_grid'] for m in metas]
@@ -223,7 +224,7 @@ def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
   sources=[{'kind':'satellite_channel','channel':item['channel'],'filename':item['filename'],'sha256':item['sha256']} for item in inputs],
   calibration_version='calibration-config-v1',calibration_status=status,
   calibration_provenance=[dict(channel=int(m['channel']),units=m['units'],status=m['status'],
-                               reference=m['reference'],scale=float(m['scale']),offset=float(m['offset']),
+                               reference=m['reference'],scale=float(m['scale']),offset=float(m['offset']),valid_dn=m['valid_dn'],
                                applicability_platform=cal.get('channels',{}).get(str(m['channel']),{}).get('applicability_platform',scene['platform']))
                           for m in metas],
   limitations=[legend.get('meaning',''),legend.get('threshold_status','')],
