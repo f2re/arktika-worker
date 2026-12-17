@@ -83,12 +83,15 @@ def calibration(ds,ch,config):
  if c:return c['scale'],c['offset'],'K','metadata',c['reference']
  return 1.,0.,'DN','unknown','Единицы не объявлены'
 
-def apply_scale(values,ch,config,scale,offset):
+def apply_scale(values,ch,config,scale,offset,lon=None,lat=None):
  """Одна область применимости для растра, точки и маршрута."""
  a=np.asarray(values,dtype=float);result=a*scale+offset
  entry=config.get('channels',{}).get(str(ch),{}) if config.get('mode') in ('custom','declared') else {}
  if 'valid_dn' in entry:
   lo,hi=entry['valid_dn'];result=np.where((a>=lo)&(a<=hi),result,np.nan)
+ if entry.get('method')=='gptl_l2ir':
+  from .l2ir import mask
+  result=mask(result,entry,lon,lat)
  return float(result) if result.ndim==0 else result
 
 
@@ -99,7 +102,9 @@ def read_grid(path,ch,g,cal,kelvin_required=False):
   if kelvin_required and unit!='K':raise CalibrationError('Для продукта нужна яркостная температура. Настройте температурную шкалу для необходимых каналов.')
   out=np.full((g['height'],g['width']),np.nan,dtype='float32')
   reproject(rasterio.band(ds,1),out,src_transform=ds.transform,src_crs=ds.crs,src_nodata=ds.nodata,dst_transform=g['transform'],dst_crs=g['crs'],dst_nodata=np.nan,resampling=Resampling.nearest,num_threads=1,warp_mem_limit=128)
-  out=apply_scale(out,ch,cal,scale,offset).astype('float32')
+  entry=cal.get('channels',{}).get(str(ch),{})
+  coords=lonlat_grid(g) if entry.get('method')=='gptl_l2ir' else ()
+  out=apply_scale(out,ch,cal,scale,offset,*coords).astype('float32')
   source_grid=dict(channel=ch,crs=ds.crs.to_string(),width=ds.width,height=ds.height,
                    bounds=list(ds.bounds),transform=list(ds.transform)[:6],
                    resolution=[float(ds.res[0]),float(ds.res[1])],
@@ -131,6 +136,8 @@ def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
   entry=cal.get('channels',{}).get(str(c),{})
   if entry.get('applicability_platform',scene['platform'])!=scene['platform']:
    raise CalibrationError('Шкала канала задана для другого аппарата.')
+  if entry.get('method')=='gptl_l2ir' and entry.get('valid_time')!=scene['time']:
+   raise CalibrationError('Поправка NOAA-20 относится к другому сроку.')
   if cancel and cancel.is_set():
    from .network import Cancelled
    raise Cancelled()
@@ -142,7 +149,10 @@ def build_product(scene,root,request,cal,cancel=None,progress=lambda x:None):
   arrays[c]=a;metas.append(m)
   inputs.append(dict(channel=c,filename=p.name,sha256=sha,size=after.st_size))
  common=np.logical_and.reduce([np.isfinite(a) for a in arrays.values()])
- if not common.any():raise ValueError('Нет общих валидных пикселей в выбранной области.')
+ if not common.any():
+  if any(e.get('method')=='gptl_l2ir' for e in cal.get('channels',{}).values()):
+   raise ValueError('Нет общих пикселей в диапазоне NOAA-20. Проверьте DN, широту и ночь для канала 4.')
+  raise ValueError('Нет общих валидных пикселей в выбранной области.')
  kelvin=all(m['units']=='K' for m in metas);qc=np.zeros(common.shape,dtype='uint8');qc[~common]=1
  invalid=common&np.logical_or.reduce([(a<120)|(a>400) for a in arrays.values()]) if kelvin else np.zeros(common.shape,bool);qc[invalid]|=2
  mismatch=common&(abs(arrays[10]-arrays[9])>15) if kelvin and 9 in arrays and 10 in arrays else np.zeros(common.shape,bool);qc[mismatch]|=4

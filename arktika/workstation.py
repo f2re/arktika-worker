@@ -437,8 +437,12 @@ class Workstation(PmcWorkspaceMixin, DerivedProductServiceMixin, ReanalysisMixin
     val=next(ds.sample([(x,y)],indexes=1,masked=True))[0];ok=inside and not np.ma.is_masked(val) and np.isfinite(float(val))
     try:s,o,u,status,ref=calibration(ds,int(ch),p['calibration_config'])
     except ValueError:s,o,u,status,ref=1,0,'DN','unknown','Нет калибровки этого канала'
-    calibrated=apply_scale(float(val),int(ch),p['calibration_config'],s,o) if ok else float('nan')
-    values.append(dict(channel=int(ch),value=calibrated if np.isfinite(calibrated) else None,unit=u,calibration=status))
+    calibrated=apply_scale(float(val),int(ch),p['calibration_config'],s,o,xy['lon'],xy['lat']) if ok else float('nan')
+    row=dict(channel=int(ch),value=calibrated if np.isfinite(calibrated) else None,unit=u,calibration=status)
+    correction=p['calibration_config'].get('channels',{}).get(str(ch),{})
+    if correction.get('method')=='gptl_l2ir':
+     row.update(raw_dn=float(val) if ok else None,offset_k=o,scale_method='gptl_l2ir')
+    values.append(row)
   ix=min(g['width']-1,int(float(data['x'])));iy=min(g['height']-1,int(float(data['y'])))
   with rasterio.open(self.artifact(p['id'],'quality.tif')) as ds:quality=int(ds.read(1,window=((iy,iy+1),(ix,ix+1)))[0,0])
   with rasterio.open(self.artifact(p['id'],'display.tif')) as ds:display_rgba=ds.read(window=((iy,iy+1),(ix,ix+1)))[:,0,0].tolist()
