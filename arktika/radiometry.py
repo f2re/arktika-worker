@@ -41,32 +41,53 @@ def metadata_scale(ds, bands=None):
     тегами только при отсутствии противоречия.
     """
     tag_fn = getattr(ds, 'tags', lambda *args: {})
-    tags = {str(k).lower(): v for k, v in {**tag_fn(), **tag_fn(1)}.items()}
-    unit = (ds.units[0] or tags.get('units') or tags.get('unit') or '').strip().lower()
+    def units(*values):
+        names = {str(v).strip().lower() for v in values if v is not None and str(v).strip()}
+        categories = {'K' if u in K_UNITS else 'C' if u in C_UNITS else 'other' for u in names}
+        if len(categories)>1:
+            raise ValueError('Противоречивые единицы температуры в метаданных.')
+        return next(iter(categories), None)
+
+    def positive_scale(scale,offset):
+        a,b = affine_values(scale,offset)
+        if a<=0:
+            raise ValueError('Неположительный масштаб в метаданных GeoTIFF или STAC.')
+        return a,b
+
+    tags = [{str(k).lower(): v for k,v in row.items()} for row in (tag_fn(),tag_fn(1))]
+    unit = units(ds.units[0], *(row.get(key) for row in tags for key in ('unit','units')))
+    band = bands[0] if isinstance(bands,list) and len(bands)==1 and isinstance(bands[0],dict) else {}
+    stac_unit = units(band.get('unit'),band.get('units'))
+    if not {unit,stac_unit} & {'K','C'}:
+        return None
+    if 'other' in (unit,stac_unit):
+        raise ValueError('Единицы GeoTIFF и STAC не согласованы. Автоматический перевод остановлен.')
+
+    def encoding(key,default):
+        found = [finite(row[key],key) for row in tags if key in row]
+        if found and not np.allclose(found,found[0],rtol=1e-9,atol=1e-10):
+            raise ValueError('В GeoTIFF различаются параметры шкалы файла и канала.')
+        return found[0] if found else default
+
+    a,b = positive_scale(ds.scales[0],ds.offsets[0])
+    aa,bb = positive_scale(encoding('scale_factor',a),encoding('add_offset',b))
+    if (a,b)!=(1.,0.) and not np.allclose([a,b],[aa,bb],rtol=1e-9,atol=1e-10):
+        raise ValueError('В GeoTIFF противоречат друг другу scale/offset и scale_factor/add_offset.')
     declarations = []
-    if unit in K_UNITS | C_UNITS:
-        a, b = affine_values(ds.scales[0], ds.offsets[0])
-        if a <= 0:
-            raise ValueError('Неположительный масштаб в метаданных GeoTIFF.')
-        if 'scale_factor' in tags or 'add_offset' in tags:
-            aa, bb = affine_values(tags.get('scale_factor', 1), tags.get('add_offset', 0))
-            if (a, b) != (1., 0.) and not np.allclose([a, b], [aa, bb], rtol=1e-9, atol=1e-10):
-                raise ValueError('В GeoTIFF противоречат друг другу scale/offset и scale_factor/add_offset.')
-            a, b = aa, bb
-        declarations.append((a, b + (273.15 if unit in C_UNITS else 0), 'GeoTIFF'))
-    if isinstance(bands, list) and len(bands) == 1 and isinstance(bands[0], dict):
-        band = bands[0]
-        stac_unit = str(band.get('unit', band.get('units', ''))).strip().lower()
-        if stac_unit in K_UNITS | C_UNITS:
-            if unit and unit not in K_UNITS | C_UNITS:
-                raise ValueError('Единицы GeoTIFF и STAC не согласованы. Автоматический перевод остановлен.')
-            a, b = affine_values(band.get('scale', 1), band.get('offset', 0))
-            declarations.append((a, b + (273.15 if stac_unit in C_UNITS else 0), 'STAC raster:bands'))
+    # Если один источник не указал единицы, его явные коэффициенты всё равно
+    # должны совпадать с другой декларацией в тех же единицах.
+    if unit or (aa,bb)!=(1.,0.):
+        declarations.append((aa,bb + (273.15 if (unit or stac_unit)=='C' else 0),'GeoTIFF'))
+    if stac_unit or 'scale' in band or 'offset' in band:
+        a,b = positive_scale(band.get('scale',1),band.get('offset',0))
+        declarations.append((a,b + (273.15 if (stac_unit or unit)=='C' else 0),'STAC raster:bands'))
     if not declarations:
         return None
     if any(not np.allclose(declarations[0][:2], d[:2], rtol=1e-9, atol=1e-8) for d in declarations[1:]):
         raise ValueError('GeoTIFF и STAC задают разные температурные шкалы. Нужна проверка источника.')
     a, b, source = declarations[0]
+    if len(declarations)>1:
+        source='GeoTIFF + STAC raster:bands'
     return dict(scale=a, offset=b, units='K', status='metadata', reference=source, method='explicit_metadata')
 
 

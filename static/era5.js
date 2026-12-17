@@ -1,6 +1,6 @@
 /* Один сценарий подготовки, привязанный к аппарату, сроку и продукту. */
 'use strict';
-const ERA5_UI={scene:null,channels:[],task:null,requestSerial:0,generation:0,report:null,timer:null,refreshing:false,state:null,preflight:null};
+const ERA5_UI={scene:null,channels:[],task:null,requestSerial:0,geometrySerial:0,planSerial:0,generation:0,report:null,timer:null,refreshing:false,state:null,preflight:null};
 const era5Dialog=document.createElement('dialog');era5Dialog.id='era5Dialog';era5Dialog.className='wide fixed-dialog era5-dialog';
 era5Dialog.innerHTML=`<div class="dialog-head era5-head"><div class="era5-heading"><div><h2>Подготовка по ERA5</h2><p id="era5Scene"></p></div><button data-close aria-label="Закрыть автокалибровку">✕</button></div>
 <p id="era5Next" role="status">Проверяю готовность…</p><div class="era5-primary"><button id="era5Run" class="primary">Подготовить и рассчитать</button><button id="era5Cancel" hidden>Остановить</button></div><p class="micro">Исследовательская шкала по аналогу Электро-Л №2. Не калибровка поставщика.</p></div>
@@ -68,9 +68,9 @@ function era5ShowSteps(state,preflight){
   $('#era5Steps').innerHTML=steps.map((s,i)=>`<li data-stage="${s.key}" data-status="${s.status}"><span class="era5-step-number">${s.status==='done'?'✓':i+1}</span><div><strong>${escape(s.title)}</strong><p>${escape(s.message||'')}</p></div><span class="era5-stage-status">${labels[s.status]||s.status}</span></li>`).join('');
 }
 async function era5Check(){
-  const generation=ERA5_UI.generation;
+  const generation=ERA5_UI.generation,serial=++ERA5_UI.planSerial;
   const result=await api('/api/era5/preflight',era5Input());
-  if(generation!==ERA5_UI.generation)return;
+  if(generation!==ERA5_UI.generation||serial!==ERA5_UI.planSerial)return;
   ERA5_UI.preflight=result;ERA5_UI.channels=result.plan.channels;
   $('#era5Channels').textContent='Каналы продукта: '+result.plan.channels.join(', ')+'. Проверяются файлы выбранного аппарата и срока.';
   $('#era5Plan').textContent=result.plan.requests.length+' подзапроса · '+result.plan.times.join(' / ')+'. Температура, влажность, озон и геопотенциал на 37 уровнях; поверхность и маски.';
@@ -114,7 +114,7 @@ async function era5Refresh(){
 async function showEra5Dialog(required){
   if(!S.scene){left('catalog');$('#catalogCalendar').open=true;toast('Выберите срок. Затем подготовка найдёт каналы автоматически.');return;}
   cancelProductFlow();UI.wantedBuild=null;clearTimeout(UI.buildTimer);
-  if(ERA5_UI.scene!==S.scene.id)$('#era5Zenith').value='';
+  if(ERA5_UI.scene!==S.scene.id)era5ResetGeometry();
   ERA5_UI.generation++;ERA5_UI.scene=S.scene.id;ERA5_UI.report=null;ERA5_UI.preflight=null;
   ERA5_UI.task={scene:S.scene.id,platform:S.scene.platform,time:S.scene.time,product:$('#product').value,channel:Number($('#channel').value)||9,preset:$('#preset').value};
   const spec=S.registry.products.find(p=>p.id===ERA5_UI.task.product);
@@ -143,7 +143,7 @@ function era5DrawReport(report){
   if(report.era5_files)html+='<p class="hint">Файлов ERA5 проверено: '+report.era5_files.length+'. Повторный запуск использует кэш.</p>';
   const passed=[];
   for(const [ch,row] of Object.entries(report.channels||{})){
-    if(row.status==='passed'){const p=row.proposal;passed.push(Number(ch));html+=`<article class="reference-card"><h3>Канал ${escape(ch)} · проверен</h3><p>Tя = ${num(p.scale,6)} × DN + ${num(p.offset,3)} K</p><p>Проверено: ${p.valid_temperature_k.map(v=>num(v-273.15,1)).join('…')} °C · ${p.n} опор. За этим диапазоном значения скрываются.</p><p>Расхождение на группах: ${num(p.group_cv_rmse_k,2)} K. Не полная погрешность прибора.</p></article>`;}
+    if(row.status==='passed'){const p=row.proposal;passed.push(Number(ch));html+=`<article class="reference-card"><h3>Канал ${escape(ch)} · проверен</h3><p>Tя = ${num(p.scale,6)} × DN + ${num(p.offset,3)} K</p><p>Температура опор ${p.valid_temperature_k.map(v=>num(v-273.15,1)).join('…')} °C · ${p.n} опор. За пределами опорного диапазона DN ${(p.valid_dn||[]).map(v=>num(v,2)).join("…")} значения скрываются.</p><p>Расхождение на группах: ${num(p.group_cv_rmse_k,2)} K. Не полная погрешность прибора.</p></article>`;}
     else html+=`<p class="hint">Канал ${escape(ch)}: ${escape(row.reason)}</p>`;
   }
   html+=`<a class="export-link" href="/api/era5/report?${qs({id:report.id})}" download="era5-calibration.json">Сохранить отчёт</a>`;
@@ -193,25 +193,41 @@ $('#era5CredentialFile').onchange=async()=>{
 $('#era5SaveToken').onclick=async()=>{era5Error();const text=$('#era5Token').value;$('#era5Token').value='';try{await era5AccessSaved(await api('/api/era5/credentials',{text,format:'token'}));}catch(e){era5Error(e.message);}};
 $('#era5ClearCredential').onclick=async()=>{era5Error();try{++ERA5_UI.requestSerial;await api('/api/era5/credentials',{clear:true});await era5Check();await era5Refresh();}catch(e){era5Error(e.message);}};
 $('#era5CheckPlan').onclick=async()=>{era5Error();try{await era5Check();await era5Refresh();}catch(e){era5Error(e.message);}};
+function era5ResetGeometry(){
+  ERA5_UI.geometrySerial++;
+  ERA5_UI.planSerial++;
+  ERA5_UI.preflight=null;
+  $('#era5Zenith').value='';
+  $('#era5OrbitInfo').textContent='';
+}
 async function era5UpdateOrbit(){
+  era5ResetGeometry();
+  const serial=ERA5_UI.geometrySerial,generation=ERA5_UI.generation;
+  const isCurrent=()=>serial===ERA5_UI.geometrySerial&&generation===ERA5_UI.generation;
   const area=['#era5North','#era5West','#era5South','#era5East'].map(id=>$(id).value===''?null:Number($(id).value));
   if(area.includes(null)||!ERA5_UI.scene)return;
   try{
     const r=await api('/api/era5/orbit',{scene:ERA5_UI.scene,area});
-    if(r.zenith_deg!=null){
+    if(isCurrent() && r.zenith_deg!=null){
       $('#era5Zenith').value=r.zenith_deg;
       $('#era5OrbitInfo').textContent=`Орбита SGP4 (${r.tle_source}): подспутниковая точка ${r.subpoint.lat}°N, ${r.subpoint.lon}°E, высота ${r.subpoint.alt_km} км. Зенитный угол: ${r.zenith_deg}°.`;
-      await era5Check();await era5Refresh();
-      if($('#era5Zenith').value!==''){$('#era5Run').dataset.action='start';$('#era5Run').textContent='Продолжить расчёт';}
     }
-  }catch(_){}
+  }catch(e){
+    if(isCurrent())$('#era5OrbitInfo').textContent=e.message;
+  }
 }
+$('#era5Zenith').oninput=()=>{
+  ERA5_UI.geometrySerial++;
+  $('#era5OrbitInfo').textContent='';
+};
+for(const id of ['#era5North','#era5South','#era5West','#era5East'])$(id).oninput=era5ResetGeometry;
 $('#era5AreaPreset').onchange=async()=>{
   const val=$('#era5AreaPreset').value;
   if(val==='custom'||val==='auto')return;
   const [n,w,s,e]=val.split(',').map(Number);
   $('#era5North').value=n;$('#era5West').value=w;$('#era5South').value=s;$('#era5East').value=e;
   await era5UpdateOrbit();
+  try{await era5Check();await era5Refresh();}catch(e){era5Error(e.message);}
 };
 for(const id of ['#era5Provider','#era5North','#era5South','#era5West','#era5East','#era5TryRecent','#era5Zenith'])$(id).onchange=async()=>{
   era5Error();try{
@@ -228,7 +244,7 @@ for(const id of ['#era5Provider','#era5North','#era5South','#era5West','#era5Eas
 $('#era5ConnectEngine').onclick=async()=>{era5Error();try{const r=await api('/api/era5/engine',{path:$('#era5EnginePath').value});$('#era5EngineMessage').textContent=r.message;await era5Check();await era5Refresh();if(r.pyrttov){$('#era5EngineHelp').hidden=true;$('#era5GeometryHelp').hidden=false;$('#era5Run').dataset.action=$('#era5Zenith').value!==''?'start':'geometry';$('#era5Run').textContent=$('#era5Zenith').value!==''?'Продолжить расчёт':'Указать угол';}}catch(e){era5Error(e.message);}};
 $('#era5CalcZenith').onclick=async()=>{
   era5Error();$('#era5OrbitInfo').textContent='Запрашиваю актуальные TLE и рассчитываю положение спутника…';
-  try{await era5UpdateOrbit();}catch(e){era5Error(e.message);$('#era5OrbitInfo').textContent='';}
+  try{await era5UpdateOrbit();await era5Check();await era5Refresh();}catch(e){era5Error(e.message);$('#era5OrbitInfo').textContent='';}
 };
 $('#era5Setup').onclick=async()=>{era5Error();try{await api('/api/era5/setup',{});await era5Refresh();}catch(e){era5Error(e.message);}};
 $('#era5Cancel').onclick=async()=>{try{await api('/api/era5/cancel',{id:ERA5_UI.state?.job.id});await era5Refresh();}catch(e){era5Error(e.message);}};

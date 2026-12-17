@@ -55,7 +55,7 @@ def calculate_reference(scene, plan, options, root, credential, identity, cancel
             report['selection']={k:v for k,v in pairs.items() if k not in ('profiles','dn','groups')}
             report['n_references']=len(pairs['profiles'])
             if len(pairs['profiles'])<24:
-                from .orbit import calculate_viewing_geometry
+                from .orbit import calibration_geometry
                 from .era5_access import plan_requests
                 tried=[plan['area']]
                 when_dt=dt.datetime.fromisoformat(scene['time'].replace('Z','+00:00'))
@@ -64,10 +64,8 @@ def calculate_reference(scene, plan, options, root, credential, identity, cancel
                     c_area=cand['area']
                     if c_area in tried: continue
                     tried.append(c_area)
-                    center_lat=(c_area[0]+c_area[2])/2.0
-                    center_lon=(c_area[1]+c_area[3])/2.0
                     try:
-                        geom=calculate_viewing_geometry(scene['platform'],when_dt,center_lat,center_lon,root/'orbit')
+                        geom=calibration_geometry(scene['platform'],when_dt,c_area,root/'orbit')
                         c_zenith=geom['zenith_deg']
                     except Exception:
                         continue

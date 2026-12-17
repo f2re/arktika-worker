@@ -128,8 +128,23 @@ async function contextStackKeepsPressureOverWind(){
   assert.equal(f.context.FIELDS.stack[1].style,'contours');
 }
 
+function blindSelectionUsesOnlyCompatibleFields(){
+  const f=fixture(),wind={id:'w',time_kind:'instantaneous_analysis',time:'2020-01-01T00:00:00Z',source:'era5',variable:'wind',level:850,area:[80,0,60,40]};
+  const pressure={...wind,id:'p',variable:'mslp',level:null},land={...pressure,id:'l',variable:'lsm'};
+  const next={...wind,id:'w2',time:'2020-01-01T01:00:00Z'};
+  f.context.cache=[next,pressure,land,wind,{...land,id:'l2',area:[80,0,60,41]},
+    {...pressure,id:'other-source',source:'merra2'},{...land,id:'diff',difference_of:['a','b']}];
+  const selection=()=>copy(f.run("pmcBlindSelection(cache,'w')"));
+  assert.deepEqual(selection(),[{wind,context:{msl:'p',lsm:'l'}},{wind:next,context:{}}]);
+  f.context.cache.push({...next,id:'w3'},{...pressure,id:'p2'});
+  assert.deepEqual(selection(),[{wind,context:{lsm:'l'}}],'duplicate pressure is not guessed, ambiguous next wind stops the series');
+  f.context.cache=[{...wind,source:'carra2'}];
+  assert.deepEqual(selection(),[]);
+}
+
 (async()=>{
   for(const [name,check] of [
+    ['blind context and series ignore ambiguous or incompatible fields',blindSelectionUsesOnlyCompatibleFields],
     ['late save preserves newer edits',delayedSaveKeepsNewEdits],
     ['late save cannot rebind another bookmark of the same result',staleSaveDoesNotRebindAnotherBookmarkOfSameResult],
     ['failed restore preflight preserves work',()=>restoreFailurePreservesWork(1)],

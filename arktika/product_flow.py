@@ -49,6 +49,9 @@ class ProductFlowMixin:
                         if u == 'K':
                             channels[ch] = dict(scale=a,offset=b,units=u,status=s,reference=r,
                                                 method='legacy', applicability_platform=scene['platform'])
+                            bounds = legacy.get('channels',{}).get(ch,{}).get('valid_dn')
+                            if bounds is not None and legacy.get('mode') == 'declared':
+                                channels[ch].update(valid_dn=list(bounds), enforce_valid_dn=True)
                     else:
                         match = metadata_scale(ds, entry.get('raster_bands'))
                         if match:
@@ -144,6 +147,8 @@ class ProductFlowMixin:
             raise ValueError('Источник коэффициентов должен быть текстом.')
         result.update(units='K',status='declared' if method=='declared' else 'assumed',
                       reference=reference.strip()[:500])
+        if 'valid_dn' in result:
+            result['enforce_valid_dn']=True
         if method in ('declared','two_anchors','matched_pairs') and not result['reference']:
             raise ValueError('Укажите источник коэффициентов или опорных температур.')
         if not result['reference']:

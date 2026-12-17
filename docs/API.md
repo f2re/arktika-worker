@@ -177,3 +177,19 @@ PNG собирается браузером из согласованного с
 | `GET /api/era5/report` | `id` отчёта | Получение итогового отчёта валидации: сопоставление DN с модельными яркостными температурами, оценка линейности шкалы |
 | `POST /api/era5/apply` | `{id, scene, channels: [9, 10], acknowledged: true}` | Применение проверенной исследовательской шкалы к каналам данной сцены |
 | `POST /api/era5/cancel` | `{id}` | Прерывание текущего вычислительного процесса модельной калибровки |
+
+## POST /api/pmc/blind
+
+Локальный запрос с обычной сессией приложения. Для одного срока передайте `field_id`, `target_grid` и при наличии `context_ids` с ключами `msl` (поле mslp) и `lsm` (поле lsm). Для серии передайте `field_ids` из 1–48 уникальных идентификаторов, `target_grid` и при наличии `context_by_field`, где ключом служит идентификатор ветра, значением — соответствующий объект `context_ids`. Используйте сетку из `/api/pmc/archive/grid`. Спутниковая маска, известные центры и произвольные массивы не принимаются. Пример вызова в консоли открытого локального приложения при наличии выбранных полей:
+
+```javascript
+const fields = pmcBlindRows();
+const map = await api('/api/map?' + qs({preset:'barents',width:512}));
+const series = await api('/api/pmc/blind', {
+  field_ids: fields.map(({wind}) => wind.id),
+  context_by_field: Object.fromEntries(fields.map(({wind,context}) => [wind.id,context])),
+  target_grid: pmcGridForRun(map,{preset:'barents'},512)
+});
+```
+
+Один срок возвращает кандидатов, отбраковки, покрытие и паспорта. Серия содержит `frames`, `tracks`, `persistent_count`, `seed_tracks`, `seed_unavailable_times` и `tracking`. Точки поисковых треков не учитываются как прошедшие отбор. Идентификаторы кандидатов уникальны в пределах одного срока. Пара координат `peak_pixel_rc` записана как строка и столбец относительно центров пикселей, дробные значения сохраняются. Географические координаты центра — `lat_deg`, `lon_deg`. Подробности в [протоколе проверки](PMC_ACCEPTANCE.md).

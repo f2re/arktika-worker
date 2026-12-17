@@ -59,3 +59,15 @@
 #map.pmc-drawing{cursor:crosshair}
 #pmcDrawToggle[aria-pressed=true]{background:#fde68a;color:#713f12}
 @media(max-width:720px){.pmc-workspace-bar{gap:4px;padding-bottom:7px}.pmc-workspace-bar button{padding:6px 8px;font-size:10px;min-height:30px}#pmcWorkspaceStatus{flex-basis:100%;font-size:10px;max-height:3em;overflow:auto}.rail{overflow-y:auto;scrollbar-width:thin}#pmcWorkspacePanel .notice{font-size:11px}.pmc-bookmark-card .row{flex-wrap:wrap}}
+.pmc-blind{padding:14px;margin:14px 0 20px;background:var(--surface);border-radius:12px;border:1px solid #c7d8eb}
+.pmc-blind>h3{color:var(--primary)}
+.pmc-blind-list{max-height:32vh;overflow:auto;overflow-wrap:anywhere}
+.pmc-blind-list .pmc-review-card:last-child{border:0}
+#pmcBlindResult{overflow-wrap:anywhere;scroll-margin:16px}
+#pmcBlindResult .row{flex-wrap:wrap;align-items:center}
+#pmcBlindResult pre{white-space:pre-wrap;max-height:28vh;overflow:auto}
+#pmcBlindResult .pmc-run-result{margin-bottom:18px}
+#pmcBlindResult details summary{cursor:pointer}
+#pmcRunPanel button{white-space:normal}
+#pmcRunPanel[inert]{opacity:.75}
+#pmcRunButton{margin-top:10px}

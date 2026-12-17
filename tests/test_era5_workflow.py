@@ -81,6 +81,9 @@ def finish_download_after_scene_snapshot(app):
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
+        tle = patch("arktika.orbit.fetch_tle", side_effect=ValueError("Нет TLE в автономной проверке"))
+        tle.start()
+        self.addCleanup(tle.stop)
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         self.app,self.scene,self.transport,self.assets=workflow_fixture(self.root)
         self.runtime=patch('arktika.era5_workflow.runtime_info',return_value=copy.deepcopy(RUNTIME));self.runtime.start()

@@ -8,6 +8,13 @@ from pathlib import Path
 import urllib.request
 import urllib.error
 from sgp4.api import Satrec, jday
+from sgp4.io import verify_checksum
+from sgp4.propagation import gstime
+from pyproj import Transformer
+
+# Консервативный предел автоматической подстановки, не оценка точности орбиты.
+MAX_CALIBRATION_TLE_AGE_DAYS = 14
+ECEF_TO_GEODETIC = Transformer.from_crs(4978, 4979, always_xy=True)
 
 NORAD_CATALOG = {
     'ARCM1': {'norad_id': 47719, 'name': 'ARKTIKA-M 1', 'cospar': '2021-016A'},
@@ -40,52 +47,88 @@ def parse_tle_text(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _valid_pair(pair, norad_id):
+    if not isinstance(pair,(tuple,list)) or len(pair)!=2:
+        return False
+    for index,line in enumerate(pair,1):
+        if (not isinstance(line,str) or len(line)<69 or not line[68].isdigit()
+                or not line.startswith(f'{index} {norad_id:05d}')):
+            return False
+    try:
+        verify_checksum(*pair)
+    except ValueError:
+        return False
+    return True
+
+
+def area_center(area):
+    north,west,south,east=area
+    if not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x)
+               for x in area) or not (-90<=south<north<=90 and -180<=west<=180 and -180<=east<=180):
+        raise ValueError('Некорректная область расчёта угла визирования.')
+    if (east-west)%360 == 0:
+        raise ValueError('Для единственного угла нужна область с определённым центром по долготе.')
+    return (north+south)/2., (west+((east-west)%360)/2.+180)%360-180
+
+
+def calibration_geometry(platform,when,area,cache_dir):
+    geom=calculate_viewing_geometry(platform,when,*area_center(area),cache_dir)
+    if abs(geom['tle_age_days'])>MAX_CALIBRATION_TLE_AGE_DAYS:
+        raise ValueError('Эпоха TLE отстоит от срока съёмки больше чем на 14 суток. Задайте проверенный угол вручную.')
+    if not 0<=geom['zenith_deg']<=70:
+        raise ValueError('Зенитный угол вне диапазона 0–70°. Проверьте район и срок.')
+    return geom
+
+
 def fetch_tle(norad_id: int, cache_dir: Path | None = None) -> tuple[tuple[str, str], str]:
     """Получение TLE: локальный кэш -> CelesTrak -> SatNOGS -> встроенный опорный TLE."""
     cache_file = (cache_dir / f'{norad_id}.json') if cache_dir else None
     if cache_file and cache_file.is_file():
         try:
             cached = json.loads(cache_file.read_text(encoding='utf-8'))
-            if cached and 'tle' in cached:
+            stamp = datetime.fromisoformat(cached['time'])
+            age = (datetime.now(timezone.utc)-stamp).total_seconds()
+            if 0<=age<86400 and _valid_pair(cached.get('tle'), norad_id):
                 return tuple(cached['tle']), f"кэш ({cached.get('source', 'локальный')})"
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError, TypeError):
             pass
 
-    # 1. Попытка запроса к CelesTrak
-    celestrak_url = f'https://celestrak.org/NORAD/elements/gp.php?CATNR={norad_id}&FORMAT=TLE'
-    try:
-        req = urllib.request.Request(celestrak_url, headers={'User-Agent': 'Arktika-M-Workstation/0.3'})
-        with urllib.request.urlopen(req, timeout=1) as resp:
-            content = resp.read().decode('utf-8', errors='ignore')
-            pair = parse_tle_text(content)
-            if pair:
-                if cache_file:
-                    cache_dir.mkdir(parents=True, exist_ok=True)
-                    cache_file.write_text(json.dumps({'tle': pair, 'source': 'celestrak.org', 'time': datetime.now(timezone.utc).isoformat()}), encoding='utf-8')
-                return pair, 'celestrak.org'
-    except Exception:
-        pass
-
-    # 2. Попытка запроса к SatNOGS DB
-    satnogs_url = f'https://db.satnogs.org/api/tle/?norad_cat_id={norad_id}'
-    try:
-        req = urllib.request.Request(satnogs_url, headers={'User-Agent': 'Arktika-M-Workstation/0.3'})
-        with urllib.request.urlopen(req, timeout=1) as resp:
-            data = json.loads(resp.read().decode('utf-8', errors='ignore'))
-            if isinstance(data, list) and data:
-                l1 = data[0].get('tle1')
-                l2 = data[0].get('tle2')
-                if l1 and l2:
-                    pair = (l1.strip(), l2.strip())
+    if os.environ.get("ARKTIKA_TLE_OFFLINE") != "1":
+        # 1. Попытка запроса к CelesTrak
+        celestrak_url = f'https://celestrak.org/NORAD/elements/gp.php?CATNR={norad_id}&FORMAT=TLE'
+        try:
+            req = urllib.request.Request(celestrak_url, headers={'User-Agent': 'Arktika-M-Workstation/0.3'})
+            with urllib.request.urlopen(req, timeout=1) as resp:
+                content = resp.read().decode('utf-8', errors='ignore')
+                pair = parse_tle_text(content)
+                if _valid_pair(pair,norad_id):
                     if cache_file:
                         cache_dir.mkdir(parents=True, exist_ok=True)
-                        cache_file.write_text(json.dumps({'tle': pair, 'source': 'db.satnogs.org', 'time': datetime.now(timezone.utc).isoformat()}), encoding='utf-8')
-                    return pair, 'db.satnogs.org'
-    except Exception:
-        pass
+                        cache_file.write_text(json.dumps({'tle': pair, 'source': 'celestrak.org', 'time': datetime.now(timezone.utc).isoformat()}), encoding='utf-8')
+                    return pair, 'celestrak.org'
+        except Exception:
+            pass
+
+        # 2. Попытка запроса к SatNOGS DB
+        satnogs_url = f'https://db.satnogs.org/api/tle/?norad_cat_id={norad_id}'
+        try:
+            req = urllib.request.Request(satnogs_url, headers={'User-Agent': 'Arktika-M-Workstation/0.3'})
+            with urllib.request.urlopen(req, timeout=1) as resp:
+                data = json.loads(resp.read().decode('utf-8', errors='ignore'))
+                if isinstance(data, list) and data:
+                    l1 = data[0].get('tle1')
+                    l2 = data[0].get('tle2')
+                    if _valid_pair((l1,l2),norad_id):
+                        pair = (l1.strip(), l2.strip())
+                        if cache_file:
+                            cache_dir.mkdir(parents=True, exist_ok=True)
+                            cache_file.write_text(json.dumps({'tle': pair, 'source': 'db.satnogs.org', 'time': datetime.now(timezone.utc).isoformat()}), encoding='utf-8')
+                        return pair, 'db.satnogs.org'
+        except Exception:
+            pass
 
     # 3. Встроенный опорный TLE
-    if norad_id in BASELINE_TLES:
+    if _valid_pair(BASELINE_TLES.get(norad_id), norad_id):
         pair = BASELINE_TLES[norad_id]
         if cache_file:
             try:
@@ -95,7 +138,7 @@ def fetch_tle(norad_id: int, cache_dir: Path | None = None) -> tuple[tuple[str, 
                 pass
         return pair, 'базовый TLE каталога'
 
-    raise ValueError(f'Не удалось получить TLE для спутника NORAD {norad_id}')
+    raise ValueError(f'Нет проверенных TLE для спутника NORAD {norad_id}. Задайте проверенный угол вручную.')
 
 
 def calculate_viewing_geometry(platform: str, when: datetime, target_lat: float, target_lon: float, cache_dir: Path | None = None) -> dict:
@@ -110,6 +153,8 @@ def calculate_viewing_geometry(platform: str, when: datetime, target_lat: float,
 
     info = NORAD_CATALOG[key]
     pair, source = fetch_tle(info['norad_id'], cache_dir)
+    if not _valid_pair(pair, info['norad_id']):
+        raise ValueError('Недостоверные строки TLE для выбранного аппарата.')
     line1, line2 = pair
 
     sat = Satrec.twoline2rv(line1, line2)
@@ -124,21 +169,20 @@ def calculate_viewing_geometry(platform: str, when: datetime, target_lat: float,
     if err != 0:
         raise ValueError(f'Ошибка SGP4 экстраполяции орбиты: код {err}')
 
-    # Преобразование координат TEME (ECI) в ECEF через GMST
-    t_ut1 = (jd + fr - 2451545.0) / 36525.0
-    gmst_sec = 24110.54841 + 8640184.812866 * t_ut1 + 0.093104 * t_ut1**2 - 6.2e-6 * t_ut1**3
-    gmst_rad = (gmst_sec % 86400.0) * (2 * math.pi / 86400.0)
+    # TEME → PEF. GMST учитывает суточное вращение, UTC ≈ UT1.
+    # Полярное движение не моделируется, поэтому PEF ≈ ECEF.
+    gmst_rad = gstime(jd + fr)
+    delta_days = (jd-sat.jdsatepoch)+(fr-sat.jdsatepochF)
 
     x_teme, y_teme, z_teme = r_teme
     x_ecef = math.cos(gmst_rad) * x_teme + math.sin(gmst_rad) * y_teme
     y_ecef = -math.sin(gmst_rad) * x_teme + math.cos(gmst_rad) * y_teme
     z_ecef = z_teme
 
-    # Подспутниковая точка и высота
-    sat_r = math.sqrt(x_ecef**2 + y_ecef**2 + z_ecef**2)
-    sat_lat = math.degrees(math.asin(max(-1.0, min(1.0, z_ecef / sat_r))))
-    sat_lon = math.degrees(math.atan2(y_ecef, x_ecef))
-    sat_alt = sat_r - 6378.137
+    # Геодезические координаты и эллипсоидальная высота WGS84.
+    sat_lon,sat_lat,alt_m = ECEF_TO_GEODETIC.transform(
+        1000*x_ecef,1000*y_ecef,1000*z_ecef,errcheck=True)
+    sat_alt=alt_m/1000
 
     # Координаты целевой точки на эллипсоиде WGS84
     lat_rad = math.radians(target_lat)
@@ -184,6 +228,9 @@ def calculate_viewing_geometry(platform: str, when: datetime, target_lat: float,
         'norad_id': info['norad_id'],
         'satellite_name': info['name'],
         'tle_source': source,
+        'tle_age_days': delta_days,
+        'geometry_method': 'SGP4 TEME / GMST (UTC ≈ UT1) / WGS84',
+        'tle_outside_calibration_window': abs(delta_days)>MAX_CALIBRATION_TLE_AGE_DAYS,
         'time': when_utc.isoformat(),
         'target': {'lat': round(target_lat, 2), 'lon': round(target_lon, 2)},
         'zenith_deg': round(zenith_deg, 1),

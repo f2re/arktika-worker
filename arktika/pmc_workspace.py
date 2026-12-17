@@ -187,6 +187,24 @@ def validate_workspace(state):
         digest = passport.get("claimed_source_file_sha256")
         if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
             raise ValueError("Неверная контрольная сумма исходного поля в паспорте.")
+        if "context_ids" in result or result.get("algorithm_id") == "arktika.experimental_blind_pmc":
+            context = result.get("context_ids")
+            detector = result.get("detector_passport")
+            if not isinstance(detector, dict) or not isinstance(context, dict) or set(context)-{"msl","lsm"}:
+                raise ValueError("Недопустимый набор полей слепого поиска.")
+            checksums = detector.get("context_sha256")
+            if not isinstance(checksums,dict) or set(checksums) != set(context):
+                raise ValueError("Нужны контрольные суммы всех полей среды.")
+            wind = result.get("field_id")
+            _identity(wind)
+            if wind != passport.get("source_field_id") or not digest or digest != detector.get("wind_sha256"):
+                raise ValueError("Паспорт ветра не совпадает с паспортом слепого поиска.")
+            for key, identity in context.items():
+                _identity(identity)
+                if not isinstance(checksums[key],str) or not re.fullmatch(r"[0-9a-f]{64}", checksums[key]):
+                    raise ValueError("Неверная контрольная сумма поля среды.")
+            if len(set(context.values()) | {wind}) != len(context)+1:
+                raise ValueError("Неверная привязка полей среды.")
         if result.get("maturity") != "experimental":
             raise ValueError("Снимок результата ПМЦ должен сохранять экспериментальный статус.")
         for candidate in result["candidates"]:
@@ -271,12 +289,16 @@ class PmcWorkspaceMixin:
         result_id = result.get("field_id") or (result.get("field_passport") or {}).get("source_field_id")
         field_ids.update(identity for identity in (run_id, result_id) if identity)
         expected_digest = (result.get("field_passport") or {}).get("claimed_source_file_sha256")
+        expected = {result_id:expected_digest}
+        for key, context_id in result.get("context_ids", {}).items():
+            expected[context_id] = result["detector_passport"]["context_sha256"][key]
+            field_ids.add(context_id)
         missing = []
         changed = []
         for field_id in sorted(field_ids):
             try:
                 meta = self.field(field_id)
-                if field_id == result_id and expected_digest and meta.get("sha256") != expected_digest:
+                if expected.get(field_id) and meta.get("sha256") != expected[field_id]:
                     changed.append(field_id)
                     missing.append(field_id)
             except (ValueError, OSError, KeyError, TypeError):

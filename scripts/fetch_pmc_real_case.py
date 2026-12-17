@@ -105,7 +105,7 @@ def fetch_object(root, name):
             'path': str(path), 'cache_verified': cached, 'response_headers': headers}
 
 
-def decode(root, metadata, name):
+def decode(root, metadata, name, *, chunk=None):
     spec = metadata[name + '/.zarray']
     expected_chunks = ([67706] if name == 'time' else [37] if name == 'level' else
                        [721] if name == 'latitude' else [1440] if name == 'longitude' else
@@ -115,7 +115,8 @@ def decode(root, metadata, name):
             or spec.get('dtype') != expected_dtype or spec.get('order') != 'C'
             or spec.get('filters') is not None or spec.get('compressor', {}).get('id') != 'blosc'):
         raise ValueError('Upstream array metadata changed: ' + name)
-    raw = get_codec(spec['compressor']).decode(object_path(root, name).read_bytes())
+    path = object_path(root, name) if chunk is None else root / "upstream" / (name + "__" + chunk + ".bin")
+    raw = get_codec(spec["compressor"]).decode(path.read_bytes())
     values = np.frombuffer(raw, dtype=expected_dtype)
     if values.size != int(np.prod(expected_chunks)):
         raise ValueError('Decoded chunk has an unexpected size: ' + name)
