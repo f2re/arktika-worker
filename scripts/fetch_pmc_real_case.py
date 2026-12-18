@@ -18,7 +18,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-from numcodecs import get_codec
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -106,6 +105,7 @@ def fetch_object(root, name):
 
 
 def decode(root, metadata, name, *, chunk=None):
+    from numcodecs import get_codec  # Только для блоков ARCO, готовый NetCDF обходится без него.
     spec = metadata[name + '/.zarray']
     expected_chunks = ([67706] if name == 'time' else [37] if name == 'level' else
                        [721] if name == 'latitude' else [1440] if name == 'longitude' else

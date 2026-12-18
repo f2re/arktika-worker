@@ -17,7 +17,7 @@ from scipy.spatial import cKDTree
 from .pmc_vorticity import EARTH_RADIUS_M, _coordinates
 
 ALGORITHM_ID = "arktika.experimental_blind_pmc"
-ALGORITHM_VERSION = "1.0.0"
+ALGORITHM_VERSION = "1.0.1"
 R_KM = EARTH_RADIUS_M / 1000
 OMEGA_E = 7.2921e-5
 REJECTION_LABELS = {
@@ -27,6 +27,7 @@ REJECTION_LABELS = {
     "insufficient_coverage": "Неполное покрытие для расчёта радиуса или концентрации",
     "underresolved": "Недостаточно узлов в ядре",
     "no_crossing": "Нет спада показателя циркуляции до порога",
+    "no_positive_circulation": "Нет положительной циркуляции для расчёта α",
     "radius": "Радиус вне мезомасштабного диапазона",
     "land": "Центр на суше или нет морской части ядра",
     "unknown_surface": "Недостаточно данных маски суши",
@@ -157,6 +158,7 @@ def _local_xy(phi, lam, lat, lon):
 def _radius(r, q, area, alpha_crit, out):
     # Первое пересечение сверху вниз. Не интерполируем через пропуски.
     previous = None
+    evaluated = False
     for radius in range(20, 351, 15):
         disk = r <= radius
         ring = np.abs(r - radius) <= 12
@@ -171,13 +173,16 @@ def _radius(r, q, area, alpha_crit, out):
         if gamma <= 0:
             previous = None
             continue
-        alpha = 2 * np.pi * (radius * 1000) ** 2 * np.average(q[ring], weights=area[ring]) / gamma
+        evaluated = True
+        ring_mean = np.average(q[ring], weights=area[ring])
+        alpha = 2 * np.pi * (radius * 1000) ** 2 * ring_mean / gamma
         if alpha < out.get("alpha_min", np.inf):
-            out.update(alpha_min=float(alpha), alpha_min_radius_km=radius)
+            out.update(alpha_min=float(alpha), alpha_min_radius_km=radius,
+                       gamma_at_alpha_min_m2_s=float(gamma), ring_mean_at_alpha_min_s1=float(ring_mean))
         if previous is not None and previous > alpha_crit >= alpha:
             return float(radius - 15 + 15 * (previous - alpha_crit) / (previous - alpha)), None
         previous = alpha
-    return None, "no_crossing"
+    return None, "no_crossing" if evaluated else "no_positive_circulation"
 
 
 def _ellipse(x, y, q, area, core):
@@ -264,6 +269,8 @@ def _diagnose(out, *, lat, lon, points, center_land, fields, cfg):
         out["steering_u_ms"] = float(np.average(u[disk], weights=area[disk]))
         out["steering_v_ms"] = float(np.average(v[disk], weights=area[disk]))
     radius, reason = _radius(r, q, area, cfg.alpha_crit, out)
+    # Позднейший отсев (например, из-за покрытия диска K) не меняет результат М01*.
+    out["radius_status"] = reason or "crossing"
     if reason:
         return reason
     out["r_gamma_km"] = radius
@@ -359,12 +366,14 @@ def _centers(rc, area, phi, lam, domain, cfg):
 
 
 def detect_blind(u, v, latitude, longitude, *, msl_hpa=None, lsm=None, dem_m=None,
-                 config=None, domain_mask=None):
+                 config=None, domain_mask=None, diagnostics=None):
     """Поиск на исходной сетке, без известных координат и масок наблюдений.
 
     Все массивы, кроме осей координат, должны иметь одну размерность (y,x).
     lsm — доля суши (0…1), dem_m — рельеф в метрах, msl_hpa — давление в гПа.
     Маска области задаёт допустимые центры, окрестности берутся со всей сетки.
+    diagnostics — необязательный выходной словарь для локальной проверки одного
+    кадра. Не входит в результат API и не задаёт параметры или центры поиска.
     """
     cfg = BlindDetectorConfig(**(config or {})) if isinstance(config, dict) or config is None else config
     if not isinstance(cfg, BlindDetectorConfig):
@@ -403,15 +412,23 @@ def detect_blind(u, v, latitude, longitude, *, msl_hpa=None, lsm=None, dem_m=Non
     rc = _smooth(rc_raw, phi, lam, cfg.sigma_meso_km)
     if not np.any(np.isfinite(rc) & domain):
         raise ValueError("В выбранной области нет узлов с пригодной кинематикой и маской.")
-    q = np.maximum(zeta - _smooth(zeta, phi, lam, cfg.sigma_syn_vort_km), 0)
-    dep = None
+    background = _smooth(zeta, phi, lam, cfg.sigma_syn_vort_km)
+    q = np.maximum(zeta - background, 0)
+    dep = pressure = pressure_background = None
     if msl_hpa is not None:
         pressure = _field(msl_hpa, u.shape)
         if np.any((pressure < 500) | (pressure > 1200)):
             raise ValueError("Ожидается приведённое давление в гПа.")
-        dep = np.maximum(_smooth(pressure, phi, lam, cfg.sigma_syn_pres_km) - pressure, 0)
+        pressure_background = _smooth(pressure, phi, lam, cfg.sigma_syn_pres_km)
+        dep = np.maximum(pressure_background - pressure, 0)
     else:
         limitations.append("Нет давления на уровне моря. Барическая связь не оценена.")
+    if diagnostics is not None:
+        diagnostics.update(phi=phi, lam=lam, area=area, u=u, v=v, zeta=zeta, delta=delta,
+                           stretch=stretch, shear=shear, zx=zx, zy=zy, domain=domain, lsm=lsm,
+                           rc_raw=rc_raw, rc=rc, background=background, q=q, pressure=pressure,
+                           pressure_background=pressure_background, dep=dep, centers={})
+    del background, pressure_background
     tree = cKDTree(_xyz(phi, lam).reshape(-1, 3))
     fields = (phi, lam, area, q, zeta, delta, stretch, shear, zx, zy, u, v, lsm, dep)
     accepted, rejected, positions = [], [], []
@@ -427,6 +444,9 @@ def detect_blind(u, v, latitude, longitude, *, msl_hpa=None, lsm=None, dem_m=Non
                 reason = "nearby_peak"
             else:
                 points = tree.query_ball_point(xyz, _chord(max(1.8 * cfg.r_core_max_km, cfg.k_radius_km, 362)))
+                if diagnostics is not None:
+                    # Сохраняем углы до перевода в градусы и порядок суммирования.
+                    diagnostics["centers"][rec["lat_deg"], rec["lon_deg"]] = (lat, lon, points)
                 reason = _diagnose(rec, lat=lat, lon=lon, points=points, fields=fields, cfg=cfg,
                                    center_land=None if lsm is None else lsm.ravel()[nearest])
         if reason:
