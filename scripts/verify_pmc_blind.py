@@ -15,7 +15,10 @@ import xarray as xr
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import fetch_pmc_real_case as arco
+if __package__:
+    from . import fetch_pmc_real_case as arco
+else:
+    import fetch_pmc_real_case as arco
 from arktika.geo import grid
 from arktika.pmc_association import evaluate_blind_detection_metrics, _distance
 from arktika.pmc_blind_service import run_blind
@@ -54,8 +57,17 @@ def verified(path, url, sha, download):
     return path
 
 
-def make_inputs(folder, download):
+def make_inputs(folder, download, *, only_stamp=None, receipts=None):
     """Read only the declared ARCO arrays. Select 850 hPa, no spatial interpolation."""
+    cases = {}
+    for key in sorted(SHA):
+        if key.startswith("u_component_of_wind/"):
+            hour = int(key.split("/")[1].split(".")[0])
+            instant = datetime(1900, 1, 1) + timedelta(hours=hour)
+            if only_stamp is None or only_stamp == instant.isoformat()+"Z":
+                cases[hour] = instant
+    if not cases:
+        raise ValueError("Срок отсутствует в перечне проверенных блоков ERA5.")
     upstream = folder / "upstream"
     upstream.mkdir(parents=True, exist_ok=True)
     meta_file = folder / "source_zmetadata.json"
@@ -74,6 +86,8 @@ def make_inputs(folder, download):
         sha = SHA[key] if key in SHA else arco.OBJECTS[name][2]
         path = upstream / (name+"__"+chunk+".bin")
         verified(path, arco.BASE+"/"+key, sha, download)
+        if receipts is not None:
+            receipts[key] = sha
         return arco.decode(folder, meta, name, chunk=chunk)
 
     lat = read("latitude","0")
@@ -84,13 +98,9 @@ def make_inputs(folder, download):
     xi = xi[np.argsort(lon[xi])]
     if len(yi)!=101 or len(xi)!=381 or (levels==850).sum()!=1:
         raise ValueError("Неожиданная сетка ERA5.")
-    for key in sorted(SHA):
-        if not key.startswith("u_component"):
-            continue
-        hour = int(key.split("/")[1].split(".")[0])
+    for hour, instant in cases.items():
         if read("time", str(hour//67706))[hour%67706] != hour:
             raise ValueError("Неверный срок.")
-        instant = datetime(1900,1,1)+timedelta(hours=hour)
         fields = {}
         for name in ("u_component_of_wind","v_component_of_wind","mean_sea_level_pressure","land_sea_mask"):
             pressure = name in arco.PRESSURE
@@ -111,29 +121,61 @@ def make_inputs(folder, download):
                         "latitude":("latitude",lat[yi],arco.attrs(meta,"latitude")),
                         "longitude":("longitude",lon[xi],arco.attrs(meta,"longitude"))})
         path = folder / (instant.strftime("%Y%m%d%H")+".nc")
-        ds.to_netcdf(path)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            staged = Path(tmp) / path.name
+            ds.to_netcdf(staged)
+            staged.replace(path)
         yield instant.isoformat()+"Z",path
+
+
+def prepare_frame(app, stamp, path):
+    """Тот же импорт 850 гПа, давления и маски для одиночной проверки и серии."""
+    context = {}
+    for var in ("wind", "mslp", "lsm"):
+        plan = request_plan(dict(source="era5", variable=var, level=850 if var == "wind" else None,
+                                 time=stamp, area=arco.AREA))
+        identity = plan["key"]
+        prepare(dict(identity=identity, cache=str(app.field_cache), path=str(path), plan=plan), lambda _: None)
+        if var == "wind":
+            wind_id = identity
+        else:
+            context["msl" if var == "mslp" else var] = identity
+    return wind_id, context
+
+
+def target_grid():
+    g = grid("barents", 512)
+    return dict(crs=g["crs"], width=g["width"], height=g["height"], transform=list(g["transform"][:6]),
+                resolution_x_m=g["transform"].a, resolution_y_m=-g["transform"].e)
 
 
 def search(folder, download):
     with tempfile.TemporaryDirectory() as temp, closing(Workstation(Path(temp))) as app:
         app.fields_state()
-        ids = {}
-        for stamp, path in make_inputs(folder, download):
-            context = {}
-            for var in ("wind","mslp","lsm"):
-                plan = request_plan(dict(source="era5", variable=var, level=850 if var=="wind" else None,
-                                         time=stamp, area=arco.AREA))
-                identity = plan["key"]
-                prepare(dict(identity=identity, cache=str(app.field_cache), path=str(path), plan=plan), lambda _: None)
-                if var == "wind":
-                    ids[identity] = context
-                else:
-                    context["msl" if var=="mslp" else var] = identity
-        g = grid("barents",512)
-        target = dict(crs=g["crs"],width=g["width"],height=g["height"],transform=list(g["transform"][:6]),
-                      resolution_x_m=g["transform"].a,resolution_y_m=-g["transform"].e)
-        return run_blind(app,dict(field_ids=list(ids),context_by_field=ids,target_grid=target))
+        ids = dict(prepare_frame(app, stamp, path) for stamp, path in make_inputs(folder, download))
+        return run_blind(app, dict(field_ids=list(ids), context_by_field=ids, target_grid=target_grid()))
+
+
+def nearest_center(frame, xy, *, selected_only=False):
+    """Сопоставление после поиска. Отсев до М01* не является проверкой радиуса."""
+    rows = list(frame["candidates"])
+    if not selected_only:
+        # Старые кадры до 1.0.1 сохраняли center_sea при входе в _diagnose.
+        rows.extend(c for c in frame["rejected"] if "radius_status" in c or "center_sea" in c or "alpha_min" in c)
+    if not rows:
+        return None, None
+    d = _distance([xy], [(c["lat_deg"], c["lon_deg"]) for c in rows])[0]
+    i = int(np.argmin(d))
+    return rows[i], float(d[i])
+
+
+def radius_report(frame, xy, *, selected_only=False):
+    center, distance = nearest_center(frame, xy, selected_only=selected_only)
+    if center is None:
+        return None
+    keys = ("lat_deg", "lon_deg", "reason", "radius_status", "alpha_min", "alpha_min_radius_km",
+            "gamma_at_alpha_min_m2_s", "ring_mean_at_alpha_min_s1", "r_gamma_km")
+    return dict(distance_km=distance, **{key: center.get(key) for key in keys})
 
 
 def compare(series, path):
@@ -173,15 +215,8 @@ def compare(series, path):
     for date, xy in sorted(REFERENCE.items()):
         stamp = datetime.strptime(date,"%Y%m%d%H").isoformat()+"Z"
         f = frames[stamp]
-        def nearest(rows):
-            if not rows:
-                return None
-            d = _distance([xy], [(c["lat_deg"],c["lon_deg"]) for c in rows])[0]
-            c = rows[int(np.argmin(d))]
-            return dict(distance_km=float(d.min()), reason=c.get("reason"), alpha_min=c.get("alpha_min"))
-        seeds = [r for r in f["rejected"] if "alpha_min" in r]
-        details.append(dict(time=stamp, reference=xy, nearest_evaluated=nearest(f["candidates"]+seeds),
-                            nearest_selected=nearest(f["candidates"])))
+        details.append(dict(time=stamp, reference=xy, nearest_evaluated=radius_report(f, xy),
+                            nearest_selected=radius_report(f, xy, selected_only=True)))
     return dict(STARS=stats, manuscript=details,
                 algorithm=series["frames"][0]["algorithm_id"],
                 version=series["frames"][0]["algorithm_version"],

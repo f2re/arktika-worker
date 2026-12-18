@@ -46,7 +46,7 @@ def _context(app, field_id, variable, wind, lat, lon):
     return values, meta["sha256"]
 
 
-def _frame(app, identity, context, grid):
+def _frame(app, identity, context, grid, *, diagnostics=None):
     from .pmc_blind import detect_blind
     if not isinstance(context, dict) or set(context) - {"msl", "lsm"}:
         raise ValueError("В context_ids допустимы только msl и lsm.")
@@ -66,7 +66,7 @@ def _frame(app, identity, context, grid):
     x, y = project.transform(lon, lat)
     inside = ((x >= west) & (x < west + grid["width"]*dx) &
               (y <= north) & (y > north + grid["height"]*dy))
-    result = detect_blind(u, v, lat, lon, domain_mask=inside, **extra)
+    result = detect_blind(u, v, lat, lon, domain_mask=inside, diagnostics=diagnostics, **extra)
     for c in result["candidates"] + result["rejected"]:
         px, py = project.transform(c["lon_deg"], c["lat_deg"], errcheck=True)
         c["peak_xy_m"] = [px, py]
@@ -80,20 +80,24 @@ def _frame(app, identity, context, grid):
     passport.update(source=wind["source"], valid_time=wind["valid_time"], native_grid=native,
                     target_grid=grid, context_sha256=hashes, wind_sha256=wind["claimed_source_file_sha256"],
                     nodata="missing", units={"rc_peak_s1":"s-1", "r_gamma_km":"km", "pi_p_hpa":"hPa",
-                                            "lat_deg":"degrees_north", "lon_deg":"degrees_east"})
+                                            "lat_deg":"degrees_north", "lon_deg":"degrees_east",
+                                            "alpha_min":"1", "alpha_min_radius_km":"km",
+                                            "gamma_at_alpha_min_m2_s":"m2 s-1", "ring_mean_at_alpha_min_s1":"s-1"})
     result.update(status="completed", field_id=identity, source=wind["source"], valid_time=wind["valid_time"],
                   context_ids=context, grid=grid, field_passport=wind, detector_passport=passport,
                   input_coverage=coverage, satellite_comparison={"status": "not_evaluated"})
     return result
 
 
-def run_blind(app, data):
+def run_blind(app, data, *, diagnostics=None):
     """One native field or a chronological same-source series, no supplied centers."""
     if not isinstance(data, dict):
         raise ValueError("Нужен объект параметров поиска.")
     grid = validate_grid(data.get("target_grid"))
     if "field_id" in data and not set(data)-{"field_id","target_grid","context_ids"}:
-        return _frame(app, data["field_id"], data.get("context_ids", {}), grid)
+        return _frame(app, data["field_id"], data.get("context_ids", {}), grid, diagnostics=diagnostics)
+    if diagnostics is not None:
+        raise ValueError("Промежуточные поля доступны только для одиночного срока.")
     ids = data.get("field_ids")
     context = data.get("context_by_field", {})
     if (set(data)-{"field_ids","target_grid","context_by_field"} or not isinstance(ids, list)
